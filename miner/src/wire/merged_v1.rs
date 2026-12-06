@@ -3,7 +3,8 @@
 //! authorize `[PARENT.CHILD[.rig], invite]`; notify `[job_id, header_hex,
 //! height, pool_target, parent_target, child_target, clean]`; submit
 //! `[worker, job_id, nonce_hex16]`. The share target rides in every notify
-//! (vardiff re-sends the job); there is no `set_difficulty`.
+//! (vardiff re-sends the job); there is no `set_difficulty`. Only the newest
+//! job id is ever accepted, so every new id is treated as clean.
 
 use super::conn::{error_text, Conn};
 use super::SessionCtx;
@@ -57,7 +58,12 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                 let pre = preimage(p[1].as_str().ok_or("notify: header missing")?)?;
                 let height = p[2].as_u64().ok_or("notify: height missing")?;
                 let pool_target = target(&p[3], "pool target")?;
-                let clean = p[6].as_bool().unwrap_or(false) || !got_job;
+                // The merged pool accepts only its newest job id, whatever
+                // `clean` says (it sends `false` when a child block rotates
+                // the job at the same parent height), so a new id always
+                // retires the old work. A re-sent id (vardiff) keeps its flag.
+                let clean =
+                    p[6].as_bool().unwrap_or(false) || !got_job || !jobs.contains_key(&job_id);
                 *ctx.generation += 1;
                 if clean {
                     jobs.clear();

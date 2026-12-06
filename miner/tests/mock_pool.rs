@@ -196,26 +196,43 @@ fn easy_target() -> [u8; 32] {
     t
 }
 
+/// How the merged mock behaves after an accepted share.
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    Nothing,
+    /// Close the socket (reconnect tests).
+    Drop,
+    /// Issue a new job id with `clean=false`, as hh-stratum's merged server
+    /// does when a child block lands at the same parent height, and accept
+    /// only the newest id from then on.
+    Rotate,
+}
+
 /// Merged V1 mock, as hh-stratum's merged_server speaks it: 7-param notify,
 /// 3-param submit with a 16-hex u64 nonce, checked with the reference hash.
-fn spawn_merged_pool(drop_after_first: bool) -> (SocketAddr, Submits) {
+/// `late` counts submits for a superseded job that arrive more than 200 ms
+/// after the job that replaced it was sent.
+fn spawn_merged_pool(after: After) -> (SocketAddr, Submits, Arc<Mutex<usize>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let submits: Submits = Arc::default();
-    let seen = submits.clone();
+    let late: Arc<Mutex<usize>> = Arc::default();
+    let (seen, late2) = (submits.clone(), late.clone());
     std::thread::spawn(move || {
         for (conn, s) in l.incoming().enumerate() {
             let Ok(s) = s else { continue };
-            let seen = seen.clone();
-            std::thread::spawn(move || serve_merged(s, conn, drop_after_first, &seen));
+            let (seen, late) = (seen.clone(), late2.clone());
+            std::thread::spawn(move || serve_merged(s, conn, after, &seen, &late));
         }
     });
-    (addr, submits)
+    (addr, submits, late)
 }
 
-fn serve_merged(s: TcpStream, conn: usize, drop_after_first: bool, seen: &Submits) {
+fn serve_merged(s: TcpStream, conn: usize, after: After, seen: &Submits, late: &Mutex<usize>) {
     let mut w = s.try_clone().unwrap();
-    let job_id = format!("m{conn}");
+    let mut job_id = format!("m{conn}");
+    let mut rotated_at: Option<Instant> = None;
+    let mut rotations = 0;
     let hex = |b: &[u8]| hashhard_miner::hex::hex(b);
     let pre = preimage(KAT1_FIELDS).unwrap();
     for line in BufReader::new(s).lines() {
@@ -238,6 +255,11 @@ fn serve_merged(s: TcpStream, conn: usize, drop_after_first: bool, seen: &Submit
             "mining.submit" => {
                 let p = &m["params"];
                 let nonce_hex = p[2].as_str().unwrap_or("");
+                if p[1] != job_id.as_str()
+                    && rotated_at.is_some_and(|t| t.elapsed() > Duration::from_millis(200))
+                {
+                    *late.lock().unwrap() += 1;
+                }
                 let ok = p[1] == job_id.as_str()
                     && nonce_hex.len() == 16
                     && u64::from_str_radix(nonce_hex, 16)
@@ -247,12 +269,24 @@ fn serve_merged(s: TcpStream, conn: usize, drop_after_first: bool, seen: &Submit
                     .push((conn, p[1].as_str().unwrap_or("").to_string(), ok));
                 let resp = if ok {
                     json!({"id": id, "result": true, "error": null})
+                } else if p[1] != job_id.as_str() {
+                    json!({"id": id, "result": null, "error": [20, "stale share", null]})
                 } else {
                     json!({"id": id, "result": null, "error": [23, "low difficulty share", null]})
                 };
                 send(&mut w, &resp);
-                if ok && drop_after_first {
+                if ok && after == After::Drop {
                     return;
+                }
+                if ok && after == After::Rotate {
+                    rotations += 1;
+                    job_id = format!("m{conn}r{rotations}");
+                    rotated_at = Some(Instant::now());
+                    send(
+                        &mut w,
+                        &json!({"id": null, "method": "mining.notify", "params": [
+                        job_id, KAT1_FIELDS, 827, hex(&easy_target()), hex(&[0u8; 32]), hex(&[0u8; 32]), false]}),
+                    );
                 }
             }
             _ => send(
@@ -294,7 +328,7 @@ fn mine_lucky(
 
 #[test]
 fn luckyhash_mines_mock_pool() {
-    let (addr, submits) = spawn_merged_pool(false);
+    let (addr, submits, _) = spawn_merged_pool(After::Nothing);
     let report = mine_lucky(vec![addr.to_string()], &submits, |s| {
         s.iter().filter(|x| x.2).count() >= 2
     });
@@ -306,7 +340,7 @@ fn luckyhash_mines_mock_pool() {
 
 #[test]
 fn luckyhash_reconnects_after_pool_drop() {
-    let (addr, submits) = spawn_merged_pool(true);
+    let (addr, submits, _) = spawn_merged_pool(After::Drop);
     mine_lucky(vec![addr.to_string()], &submits, |s| {
         s.iter().any(|x| x.0 >= 1 && x.2)
     });
@@ -318,5 +352,23 @@ fn luckyhash_reconnects_after_pool_drop() {
     assert!(
         s.iter().all(|(conn, job, _)| *job == format!("m{conn}")),
         "stale job submitted: {s:?}"
+    );
+}
+
+/// hh-stratum's merged pool accepts only the newest job id, even when the
+/// notify says `clean=false` (a child block at the same parent height), so
+/// the miner must stop working on, and stop submitting, a superseded job.
+#[test]
+fn luckyhash_drops_superseded_jobs_even_when_not_clean() {
+    let (addr, submits, late) = spawn_merged_pool(After::Rotate);
+    mine_lucky(vec![addr.to_string()], &submits, |s| {
+        s.iter().filter(|x| x.2).count() >= 4
+    });
+    let s = submits.lock().unwrap();
+    assert!(s.iter().filter(|x| x.2).count() >= 4, "{s:?}");
+    let late = *late.lock().unwrap();
+    assert_eq!(
+        late, 0,
+        "submits for superseded jobs long after the rotation"
     );
 }
