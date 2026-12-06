@@ -253,7 +253,7 @@ fn worker(i: u64, n: u64, mut b: Box<dyn Backend>, sh: &Shared, tx: &Sender<Cand
                 }
             }
             Err(e) => {
-                eprintln!("{}: {e}", b.name());
+                crate::report::log("error", &format!("{}: {e}", b.name()));
                 std::thread::sleep(Duration::from_secs(1));
             }
         }

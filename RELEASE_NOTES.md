@@ -19,7 +19,9 @@ images built on Ubuntu 20.04 or later).
 
 ## Support status
 
-- **Linux + NVIDIA**: tested (GTX 1080).
+- **Linux + NVIDIA**: tested on a GTX 1080. Scrypt mined live on hashhard.cc
+  (GPU 10 min, 129 shares, 0 rejected); LuckyHash passes its known-answer
+  test and benchmark, with its live run still to come.
 - **Windows**: *experimental* until it has been tested on real hardware. The
   build and the CPU known-answer test run in CI.
 - **AMD GPUs**: *experimental, untested*. OpenCL is vendor-neutral, but the

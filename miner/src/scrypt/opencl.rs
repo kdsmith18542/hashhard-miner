@@ -484,9 +484,12 @@ impl ScryptGpu {
         if out[0] as usize > MAX_FOUND {
             // Only at a share difficulty far below the batch size; the rest
             // of the batch's candidates are lost, never wrongly submitted.
-            eprintln!(
-                "warning: {} candidates in one batch, kept {MAX_FOUND}: raise the difficulty",
-                out[0]
+            crate::report::log(
+                "warning",
+                &format!(
+                    "{} candidates in one batch, kept {MAX_FOUND}: raise the difficulty",
+                    out[0]
+                ),
             );
         }
         let n = (out[0] as usize).min(MAX_FOUND);

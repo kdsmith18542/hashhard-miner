@@ -94,14 +94,20 @@ impl Backend for Guarded {
             None => {
                 if !self.warned {
                     self.warned = true;
-                    eprintln!(
-                        "warning: {}: temperature unknown, --max-temp guard is off",
-                        self.name()
+                    crate::report::log(
+                        "warning",
+                        &format!(
+                            "{}: temperature unknown, --max-temp guard is off",
+                            self.name()
+                        ),
                     );
                 }
             }
             Some(t) if t > self.max => {
-                eprintln!("{}: {t}°C > {}°C, pausing", self.name(), self.max);
+                crate::report::log(
+                    "thermal",
+                    &format!("{}: {t}°C > {}°C, pausing", self.name(), self.max),
+                );
                 loop {
                     if stop.load(Ordering::SeqCst) {
                         return Ok(Vec::new());
@@ -112,7 +118,11 @@ impl Backend for Guarded {
                         _ => break,
                     }
                 }
-                eprintln!("{}: cooled to {:?}°C, resuming", self.name(), self.last);
+                let now = self.last.map_or("unknown".into(), |t| format!("{t}°C"));
+                crate::report::log(
+                    "thermal",
+                    &format!("{}: cooled to {now}, resuming", self.name()),
+                );
             }
             Some(_) => {}
         }

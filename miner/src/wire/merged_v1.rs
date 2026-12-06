@@ -48,6 +48,9 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                 "mining.submit",
                 json!([ctx.cfg.user, h.job_id, format!("{:016x}", h.nonce)]),
             )?;
+            if pending.len() >= super::MAX_PENDING {
+                pending.clear(); // the pool is not answering submits
+            }
             pending.insert(id);
         }
         // Login gets LOGIN_TIMEOUT; after the first job, the configured silence.

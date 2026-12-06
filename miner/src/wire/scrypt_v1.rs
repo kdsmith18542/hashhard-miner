@@ -9,7 +9,7 @@ use crate::backend::{HeaderFn, TemplateKind, WorkTemplate};
 use crate::hex::{hex, unhex};
 use crate::scrypt::{meets, share_target, Job};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -27,6 +27,55 @@ fn en2_bytes(en2: u64, size: usize) -> Vec<u8> {
     }
 }
 
+/// Extranonce2 width from the subscribe result: 1..=16 bytes (real pools
+/// use 4; the cap keeps a hostile value from sizing every header's buffer).
+fn en2_size(v: u64) -> Result<usize, String> {
+    match v {
+        1..=16 => Ok(v as usize),
+        _ => Err(format!(
+            "pool gave an extranonce2 size of {v} bytes (expected 1-16)"
+        )),
+    }
+}
+
+/// Scrypt jobs kept for submits: a pool that never sends `clean` would
+/// otherwise grow the table forever.
+pub(crate) const MAX_JOBS: usize = 32;
+
+/// Job table for submits, oldest evicted past [`MAX_JOBS`].
+#[derive(Default)]
+pub(crate) struct JobBook {
+    map: HashMap<String, Job>,
+    order: VecDeque<String>,
+}
+
+impl JobBook {
+    pub(crate) fn insert(&mut self, job: Job) {
+        if self.map.insert(job.id.clone(), job.clone()).is_none() {
+            self.order.push_back(job.id);
+            while self.order.len() > MAX_JOBS {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<&Job> {
+        self.map.get(id)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
 /// Runs one connection. `Ok(true)` once a job arrived (the pool works).
 pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
     // Hits still queued from an earlier connection belong to dead jobs.
@@ -40,7 +89,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
     let auth = c.call("mining.authorize", json!([ctx.cfg.user, ctx.cfg.pass]))?;
     let (mut en1, mut en2_size): (Option<Vec<u8>>, usize) = (None, 4);
     let mut diff = 1.0f64;
-    let mut jobs: HashMap<String, Job> = HashMap::new();
+    let mut jobs = JobBook::default();
     let mut pending: HashSet<u64> = HashSet::new();
     let mut got_job = false;
     loop {
@@ -70,6 +119,9 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                     format!("{:08x}", h.nonce as u32)
                 ]),
             )?;
+            if pending.len() >= super::MAX_PENDING {
+                pending.clear(); // the pool is not answering submits
+            }
             pending.insert(id);
         }
         // Login gets LOGIN_TIMEOUT; after the first job, the configured silence.
@@ -95,7 +147,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                 if clean {
                     jobs.clear();
                 }
-                jobs.insert(job.id.clone(), job.clone());
+                jobs.insert(job.clone());
                 let size = en2_size;
                 let id = job.id.clone();
                 let header_for: HeaderFn =
@@ -123,10 +175,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
             (None, Some(i)) if i == sub => {
                 let r = &m["result"];
                 en1 = Some(unhex(r[1].as_str().ok_or("subscribe: no extranonce1")?)?);
-                en2_size = r[2].as_u64().ok_or("subscribe: no extranonce2 size")? as usize;
-                if en2_size == 0 {
-                    return Err("pool gave no extranonce2 space".into());
-                }
+                en2_size = self::en2_size(r[2].as_u64().ok_or("subscribe: no extranonce2 size")?)?;
             }
             (None, Some(i)) if i == auth => {
                 if m["result"] != Value::Bool(true) {
@@ -145,7 +194,45 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
 
 #[cfg(test)]
 mod tests {
-    use super::en2_bytes;
+    use super::{en2_bytes, en2_size, JobBook, MAX_JOBS};
+    use crate::scrypt::Job;
+    use serde_json::json;
+
+    #[test]
+    fn en2_size_must_be_between_1_and_16() {
+        assert!(en2_size(0).is_err());
+        assert_eq!(en2_size(4), Ok(4));
+        assert_eq!(en2_size(16), Ok(16));
+        assert!(en2_size(17).is_err());
+        assert!(en2_size(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn job_book_keeps_only_the_newest_jobs() {
+        let job = |id: &str| {
+            Job::from_notify(&json!([
+                id,
+                "00".repeat(32),
+                "01",
+                "02",
+                [],
+                "20000000",
+                "1e0ffff0",
+                "6560a1b2",
+                false
+            ]))
+            .unwrap()
+        };
+        let mut b = JobBook::default();
+        for i in 0..MAX_JOBS + 5 {
+            b.insert(job(&format!("j{i}")));
+        }
+        assert_eq!(b.len(), MAX_JOBS);
+        assert!(b.get("j0").is_none(), "oldest evicted");
+        assert!(b.get(&format!("j{}", MAX_JOBS + 4)).is_some());
+        b.clear();
+        assert_eq!(b.len(), 0);
+    }
 
     #[test]
     fn en2_is_big_endian_at_the_pool_width() {

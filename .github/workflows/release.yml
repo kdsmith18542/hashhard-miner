@@ -6,11 +6,14 @@ on:
   # Build (and check) without publishing: the release job runs only on tags.
   workflow_dispatch:
 
+# Read-only by default; only the publishing job may write. Actions are
+# pinned to commits, Rust to one version, dependencies to Cargo.lock.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.100.1"
 
 jobs:
   linux:
@@ -27,15 +30,19 @@ jobs:
     steps:
       - name: Build tools and OpenCL loader
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential binutils ocl-icd-opencl-dev
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Test (CPU build; runners have no GPU)
+        run: cargo test --locked --workspace --no-default-features
       - name: Build both variants
         run: |
           set -euo pipefail
           mkdir -p dist
-          cargo build --release
+          cargo build --locked --release
           cp target/release/hashhard-miner dist/hashhard-miner
-          cargo build --release --no-default-features --target-dir target-cpu
+          cargo build --locked --release --no-default-features --target-dir target-cpu
           cp target-cpu/release/hashhard-miner dist/hashhard-miner-cpu
           dist/hashhard-miner-cpu --version
           dist/hashhard-miner-cpu --algo scrypt --kat --cpu --threads 2
@@ -45,7 +52,7 @@ jobs:
           [ "$(printf '%s\nGLIBC_2.31\n' "$need" | sort -V | tail -1)" = GLIBC_2.31 ]
           cp LICENSE README.md RELEASE_NOTES.md dist/
           tar -C dist -czf "hashhard-miner-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux
           path: hashhard-miner-*-linux-x86_64.tar.gz
@@ -56,13 +63,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: stable-x86_64-pc-windows-gnu
+          toolchain: ${{ env.RUST_VERSION }}-x86_64-pc-windows-gnu
       - name: OpenCL import library (Khronos OpenCL-SDK)
+        env:
+          # Khronos publishes no digest for this asset; pinned from a CI download.
+          SDK_SHA256: ""
         run: |
+          set -euo pipefail
           curl -sSfL -o sdk.zip https://github.com/KhronosGroup/OpenCL-SDK/releases/download/v2024.10.24/OpenCL-SDK-v2024.10.24-Win-x64.zip
+          echo "sdk.zip sha256: $(sha256sum sdk.zip | cut -d' ' -f1)"
+          [ -z "$SDK_SHA256" ] || echo "$SDK_SHA256  sdk.zip" | sha256sum -c -
           7z x -y -osdk sdk.zip > /dev/null
           LIB=$(dirname "$(find "$PWD/sdk" -iname OpenCL.lib | head -1)")
           echo "OPENCL_LIB=$(cygpath -w "$LIB")" >> "$GITHUB_ENV"
@@ -70,15 +83,28 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          RUSTFLAGS="-L native=$OPENCL_LIB" cargo build --release
+          RUSTFLAGS="-L native=$OPENCL_LIB" cargo build --locked --release
           cp target/release/hashhard-miner.exe dist/hashhard-miner.exe
-          cargo build --release --no-default-features --target-dir target-cpu
+          cargo build --locked --release --no-default-features --target-dir target-cpu
           cp target-cpu/release/hashhard-miner.exe dist/hashhard-miner-cpu.exe
           dist/hashhard-miner-cpu.exe --version
           dist/hashhard-miner-cpu.exe --algo scrypt --kat --cpu --threads 2
+          # The runner's MinGW directories can hide a missing runtime DLL: the
+          # shipped .exe files must import only Windows DLLs and OpenCL.dll.
+          python -m pip install --quiet pefile==2024.8.26
+          python - dist/hashhard-miner.exe dist/hashhard-miner-cpu.exe <<'PY'
+          import re, sys, pefile
+          bad = []
+          for path in sys.argv[1:]:
+              pe = pefile.PE(path)
+              names = [e.dll.decode().lower() for e in pe.DIRECTORY_ENTRY_IMPORT]
+              print(path, names)
+              bad += [f"{path}: {n}" for n in names if re.match(r"(libgcc|libwinpthread|libstdc\+\+|libssp)", n)]
+          sys.exit("MinGW runtime DLLs imported: " + ", ".join(bad) if bad else 0)
+          PY
           cp LICENSE README.md RELEASE_NOTES.md dist/
           (cd dist && 7z a "../hashhard-miner-${GITHUB_REF_NAME}-windows-x86_64.zip" . > /dev/null)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: hashhard-miner-*-windows-x86_64.zip
@@ -87,11 +113,18 @@ jobs:
     needs: [linux, windows]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: "hashhard-miner-*.tar.gz, hashhard-miner-*.zip"
       - name: Checksums and release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -37,6 +37,10 @@ pub struct PoolConfig {
 /// Litecoin blocks, after which a pool sends a new job.
 pub const DEFAULT_SILENCE: Duration = Duration::from_secs(600);
 
+/// Submits awaiting a reply; past this the pool is not answering them and
+/// the set is reset rather than grown.
+pub(crate) const MAX_PENDING: usize = 4096;
+
 /// Longest wait for the pool's answers to subscribe and authorize.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 

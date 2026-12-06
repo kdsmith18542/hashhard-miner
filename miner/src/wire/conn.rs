@@ -1,7 +1,7 @@
 //! Line-delimited JSON-RPC over TCP: a reader thread feeds a channel.
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -19,13 +19,15 @@ impl Conn {
         let r = stream.try_clone().map_err(|e| e.to_string())?;
         let (tx, lines) = channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(r).lines() {
-                let msg = match line {
-                    Ok(l) if l.trim().is_empty() => continue,
-                    Ok(l) => {
+            let mut r = BufReader::new(r);
+            loop {
+                let msg = match read_line_bounded(&mut r, MAX_LINE) {
+                    Ok(None) => break,
+                    Ok(Some(l)) if l.trim().is_empty() => continue,
+                    Ok(Some(l)) => {
                         serde_json::from_str(&l).map_err(|e| format!("bad json from pool: {e}"))
                     }
-                    Err(e) => Err(format!("read: {e}")),
+                    Err(e) => Err(e),
                 };
                 let fatal = msg.is_err();
                 if tx.send(msg).is_err() || fatal {
@@ -80,6 +82,36 @@ impl Drop for Conn {
     }
 }
 
+/// Longest line accepted from a pool; real messages are a few KiB.
+const MAX_LINE: usize = 64 * 1024;
+
+/// One `\n`-terminated line of at most `max` bytes (the newline and a `\r`
+/// stripped); `Ok(None)` at end of stream. A longer line is an error, so a
+/// broken or hostile pool cannot grow the buffer without bound.
+pub(crate) fn read_line_bounded<R: BufRead>(
+    r: &mut R,
+    max: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    r.take(max as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("read: {e}"))?;
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    } else if buf.len() > max {
+        return Err(format!("pool sent a line over {max} bytes"));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| "pool sent a line that is not UTF-8".into())
+}
+
 /// The JSON-RPC error of a response as text.
 pub(crate) fn error_text(m: &Value) -> String {
     match &m["error"] {
@@ -100,8 +132,21 @@ pub(crate) fn error_text(m: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::error_text;
+    use super::{error_text, read_line_bounded};
     use serde_json::json;
+    use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn lines_longer_than_the_cap_are_an_error_not_a_memory_hog() {
+        let mut r = BufReader::new(Cursor::new(b"ab\ncdef\n".to_vec()));
+        assert_eq!(read_line_bounded(&mut r, 4).unwrap(), Some("ab".into()));
+        assert_eq!(read_line_bounded(&mut r, 4).unwrap(), Some("cdef".into()));
+        assert_eq!(read_line_bounded(&mut r, 4).unwrap(), None);
+        let mut r = BufReader::new(Cursor::new(vec![b'x'; 100_000]));
+        assert!(read_line_bounded(&mut r, 65_536).is_err());
+        let mut r = BufReader::new(Cursor::new(b"\xff\xfe\n".to_vec()));
+        assert!(read_line_bounded(&mut r, 16).is_err(), "not UTF-8");
+    }
 
     #[test]
     fn error_text_reads_array_and_object_errors() {

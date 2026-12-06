@@ -168,8 +168,8 @@ fn no_gpu(what: &str, gpus: &[GpuInfo]) -> String {
 
 /// Devices to mine on. Default: every GPU, else the CPU with `cores` threads.
 pub fn select_devices(a: &Args, gpus: &[GpuInfo], cores: usize) -> Result<Vec<DeviceSpec>, String> {
-    let (want_cpu, want_gpu) = match (a.cpu, a.gpu) {
-        (false, false) if !a.devices.is_empty() => (false, true),
+    // `--device` names a GPU, so it always implies `--gpu`.
+    let (want_cpu, want_gpu) = match (a.cpu, a.gpu || !a.devices.is_empty()) {
         (false, false) => (gpus.is_empty(), !gpus.is_empty()),
         both => both,
     };
@@ -311,6 +311,25 @@ mod tests {
         assert_eq!(
             select_devices(&a, &[], 8).unwrap(),
             vec![DeviceSpec::Cpu { threads: 8 }]
+        );
+    }
+
+    /// `--device` names a GPU, so it implies `--gpu` even next to `--cpu`
+    /// (it used to be dropped silently there).
+    #[test]
+    fn device_implies_gpu_even_with_cpu() {
+        let a = Args {
+            cpu: true,
+            threads: Some(2),
+            devices: vec!["0".into()],
+            ..Args::default()
+        };
+        assert_eq!(
+            select_devices(&a, &gpus(), 8).unwrap(),
+            vec![
+                DeviceSpec::Cpu { threads: 2 },
+                DeviceSpec::Gpu(gpus()[0].clone())
+            ]
         );
     }
 

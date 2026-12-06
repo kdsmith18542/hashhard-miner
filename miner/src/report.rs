@@ -1,7 +1,11 @@
 //! Console output: log lines, share results and counters. `--json` turns
 //! every line into a `{"v":1,...}` object for wrappers.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Set once a `--json` reporter exists, so code without a `Reporter` (device
+/// workers, the thermal guard) prints JSON too.
+static JSON_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Shared by the pool client and the status ticker.
 pub struct Reporter {
@@ -13,6 +17,9 @@ pub struct Reporter {
 impl Reporter {
     #[must_use]
     pub fn new(json: bool) -> Self {
+        if json {
+            JSON_MODE.store(true, Ordering::Relaxed);
+        }
         Self {
             json,
             accepted: AtomicU64::new(0),
@@ -84,6 +91,31 @@ impl Reporter {
     }
 }
 
+/// One log line: `{"v":1,"event":level,"msg":msg}` in JSON mode, else
+/// `level: msg` (plain `msg` for `info`).
+#[must_use]
+pub fn log_line(json: bool, level: &str, msg: &str) -> String {
+    if json {
+        serde_json::json!({"v": 1, "event": level, "msg": msg}).to_string()
+    } else if level == "info" {
+        msg.to_string()
+    } else {
+        format!("{level}: {msg}")
+    }
+}
+
+/// Log from code that has no `Reporter`: JSON lines go to stdout with every
+/// other `--json` line; plain text goes to stderr.
+pub fn log(level: &str, msg: &str) {
+    let json = JSON_MODE.load(Ordering::Relaxed);
+    let line = log_line(json, level, msg);
+    if json {
+        println!("{line}");
+    } else {
+        eprintln!("{line}");
+    }
+}
+
 fn rate_text(hps: f64) -> String {
     match hps {
         r if r >= 1e9 => format!("{:.2} GH/s", r / 1e9),
@@ -141,6 +173,17 @@ mod tests {
             status_line("big", 2.5e9, 1, 0, None),
             "[big] 2.50 GH/s  A:1 R:0"
         );
+    }
+
+    #[test]
+    fn log_lines_follow_the_json_switch() {
+        let v: serde_json::Value = serde_json::from_str(&log_line(true, "warning", "hot")).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"v": 1, "event": "warning", "msg": "hot"})
+        );
+        assert_eq!(log_line(false, "warning", "hot"), "warning: hot");
+        assert_eq!(log_line(false, "info", "resuming"), "resuming");
     }
 
     #[test]

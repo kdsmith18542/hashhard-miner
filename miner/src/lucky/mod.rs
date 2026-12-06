@@ -97,6 +97,10 @@ pub(crate) mod tests {
         let short = preimage(&format!("{KAT1_FIELDS}{}", "ab".repeat(252))).unwrap();
         assert_eq!(short[108], 252);
         assert_eq!(short.len(), 108 + 1 + 252);
+        // 253 is the first length that needs the 3-byte form.
+        let edge = preimage(&format!("{KAT1_FIELDS}{}", "ab".repeat(253))).unwrap();
+        assert_eq!(&edge[108..111], &[0xfd, 0xfd, 0x00]);
+        assert_eq!(edge.len(), 108 + 3 + 253);
     }
 
     #[test]

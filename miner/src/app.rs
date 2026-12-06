@@ -51,7 +51,7 @@ fn thermal_check(max_temp: Option<i32>, gpus: usize) -> Result<(), String> {
 }
 
 pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, String> {
-    if a.gpu && !OPENCL {
+    if (a.gpu || !a.devices.is_empty()) && !OPENCL {
         return Err(
             "this is the CPU-only build (hashhard-miner-cpu): download hashhard-miner for GPUs"
                 .into(),
@@ -118,7 +118,7 @@ pub fn stop_on_ctrl_c() -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
     if let Err(e) = ctrlc::set_handler(move || s.store(true, Ordering::SeqCst)) {
-        eprintln!("warning: Ctrl-C handler: {e}");
+        crate::report::log("warning", &format!("Ctrl-C handler: {e}"));
     }
     stop
 }
