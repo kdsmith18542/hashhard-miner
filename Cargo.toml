@@ -6,3 +6,7 @@ resolver = "2"
 strip = true
 lto = "thin"
 codegen-units = 1
+
+# Hash crates optimized even in dev/test builds: tests grind real nonces.
+[profile.dev.package."*"]
+opt-level = 3

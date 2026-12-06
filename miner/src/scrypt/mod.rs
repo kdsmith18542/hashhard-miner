@@ -8,6 +8,8 @@
 use crate::hex::unhex;
 use scrypt::Params;
 
+pub mod cpu;
+
 /// Bitcoin-style header length.
 pub const HEADER_LEN: usize = 80;
 
@@ -176,7 +178,7 @@ impl Job {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
@@ -190,7 +192,7 @@ mod tests {
     /// Litecoin mainnet genesis header (nBits 0x1e0ffff0).
     const GENESIS: &str = "010000000000000000000000000000000000000000000000000000000000000000000000d9ced4ed1130f7b7faad9be25323ffafa33232a17c3edf6cfd97bee6bafbdd97b9aa8e4ef0ff0f1ecd513f7c";
 
-    pub(crate) fn genesis() -> [u8; 80] {
+    pub fn genesis() -> [u8; 80] {
         hx(GENESIS).try_into().unwrap()
     }
 
