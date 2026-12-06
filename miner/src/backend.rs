@@ -46,13 +46,18 @@ pub trait Backend: Send {
     fn scan(&mut self, w: &WorkUnit, stop: &AtomicBool) -> Result<Vec<Candidate>, String>;
     /// Hashes per second over the last scan.
     fn hashrate(&self) -> f64;
+    /// Nonces per work unit: about a second of work, so hits surface and
+    /// stale jobs stop promptly.
+    fn chunk(&self) -> u64 {
+        CHUNK
+    }
 }
 
 /// Builds the Scrypt header for one extranonce2 (the wire layer owns en1,
 /// the coinbase parts and ntime).
 pub type HeaderFn = Arc<dyn Fn(u64) -> [u8; 80] + Send + Sync>;
 
-/// Nonces per work unit handed to a backend.
+/// Default nonces per work unit (GPU-sized).
 pub const CHUNK: u64 = 1 << 20;
 
 /// A pool job, before it is split across devices.
@@ -154,7 +159,13 @@ impl Rig {
 }
 
 /// The next unit for device `i` of `n`, advancing its cursor.
-fn next_unit(t: &WorkTemplate, i: u64, n: u64, c: &mut Option<Cursor>) -> Option<WorkUnit> {
+fn next_unit(
+    t: &WorkTemplate,
+    i: u64,
+    n: u64,
+    chunk: u64,
+    c: &mut Option<Cursor>,
+) -> Option<WorkUnit> {
     if c.is_none_or(|c| c.generation != t.generation) {
         let nonce = match t.kind {
             TemplateKind::Scrypt { .. } => 0,
@@ -185,12 +196,12 @@ fn next_unit(t: &WorkTemplate, i: u64, n: u64, c: &mut Option<Cursor>) -> Option
                 },
                 cur.en2,
                 cur.nonce,
-                CHUNK,
+                chunk.min((1 << 32) - cur.nonce),
             )
         }
         TemplateKind::Lucky { preimage, height } => {
             let end = ((u128::from(i + 1) << 64) / u128::from(n)).min(u128::from(u64::MAX)) as u64;
-            if cur.nonce >= end || end - cur.nonce < CHUNK {
+            if cur.nonce >= end || end - cur.nonce < chunk {
                 return None;
             }
             (
@@ -200,7 +211,7 @@ fn next_unit(t: &WorkTemplate, i: u64, n: u64, c: &mut Option<Cursor>) -> Option
                 },
                 0,
                 cur.nonce,
-                CHUNK,
+                chunk,
             )
         }
     };
@@ -222,7 +233,8 @@ fn worker(i: u64, n: u64, mut b: Box<dyn Backend>, sh: &Shared, tx: &Sender<Cand
     while !sh.shutdown.load(Ordering::SeqCst) {
         let unit = {
             let t = sh.template.lock().expect("template lock");
-            t.as_ref().and_then(|t| next_unit(t, i, n, &mut cursor))
+            t.as_ref()
+                .and_then(|t| next_unit(t, i, n, b.chunk().max(1), &mut cursor))
         };
         let Some(unit) = unit else {
             std::thread::sleep(Duration::from_millis(20));
@@ -403,6 +415,37 @@ mod rig_tests {
         first.sort_unstable();
         first.dedup();
         assert_eq!(first.len(), 3);
+    }
+
+    #[test]
+    fn units_use_each_backends_chunk() {
+        struct Small(Arc<Mutex<Vec<WorkUnit>>>);
+        impl Backend for Small {
+            fn name(&self) -> String {
+                "small".into()
+            }
+            fn scan(&mut self, w: &WorkUnit, _s: &AtomicBool) -> Result<Vec<Candidate>, String> {
+                self.0.lock().unwrap().push(w.clone());
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(vec![])
+            }
+            fn hashrate(&self) -> f64 {
+                0.0
+            }
+            fn chunk(&self) -> u64 {
+                1000
+            }
+        }
+        let seen: Seen = Arc::default();
+        let (tx, _rx) = channel();
+        let rig = Rig::start(vec![Box::new(Small(seen.clone())) as Box<dyn Backend>], tx);
+        rig.set_work(lucky(1, true));
+        std::thread::sleep(Duration::from_millis(100));
+        rig.stop();
+        let units = seen.lock().unwrap().clone();
+        assert!(units.len() >= 3);
+        assert!(units.iter().all(|u| u.count == 1000));
+        assert_eq!(units[1].start, units[0].start + 1000, "consecutive chunks");
     }
 
     #[test]

@@ -1,0 +1,83 @@
+//! Line-delimited JSON-RPC over TCP: a reader thread feeds a channel.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+pub(crate) struct Conn {
+    w: TcpStream,
+    lines: Receiver<Result<Value, String>>,
+    next_id: u64,
+}
+
+impl Conn {
+    pub(crate) fn new(stream: TcpStream) -> Result<Self, String> {
+        let r = stream.try_clone().map_err(|e| e.to_string())?;
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(r).lines() {
+                let msg = match line {
+                    Ok(l) if l.trim().is_empty() => continue,
+                    Ok(l) => {
+                        serde_json::from_str(&l).map_err(|e| format!("bad json from pool: {e}"))
+                    }
+                    Err(e) => Err(format!("read: {e}")),
+                };
+                let fatal = msg.is_err();
+                if tx.send(msg).is_err() || fatal {
+                    return;
+                }
+            }
+            let _ = tx.send(Err("pool closed the connection".into()));
+        });
+        Ok(Self {
+            w: stream,
+            lines,
+            next_id: 1,
+        })
+    }
+
+    /// Send a request; returns its id.
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let line = format!(
+            "{}\n",
+            json!({"id": id, "method": method, "params": params})
+        );
+        self.w
+            .write_all(line.as_bytes())
+            .map_err(|e| format!("write: {e}"))?;
+        Ok(id)
+    }
+
+    /// Next message, `Ok(None)` on timeout.
+    pub(crate) fn recv(&self, t: Duration) -> Result<Option<Value>, String> {
+        match self.lines.recv_timeout(t) {
+            Ok(m) => m.map(Some),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err("pool reader stopped".into()),
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let _ = self.w.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// The JSON-RPC error of a response as text.
+pub(crate) fn error_text(m: &Value) -> String {
+    match &m["error"] {
+        Value::Null => "rejected".into(),
+        Value::Array(a) => a
+            .get(1)
+            .and_then(Value::as_str)
+            .unwrap_or("rejected")
+            .to_string(),
+        e => e.to_string(),
+    }
+}

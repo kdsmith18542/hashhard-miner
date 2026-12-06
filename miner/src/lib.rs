@@ -2,4 +2,6 @@
 
 pub mod backend;
 pub mod hex;
+pub mod report;
 pub mod scrypt;
+pub mod wire;

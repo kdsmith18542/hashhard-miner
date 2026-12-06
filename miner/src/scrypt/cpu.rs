@@ -81,6 +81,15 @@ impl Backend for ScryptCpu {
     fn hashrate(&self) -> f64 {
         self.rate
     }
+
+    fn chunk(&self) -> u64 {
+        // ~1 s at the measured rate; 1024 per thread until measured.
+        if self.rate > 0.0 {
+            (self.rate as u64).max(256 * self.threads as u64)
+        } else {
+            1024 * self.threads as u64
+        }
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +135,19 @@ mod tests {
         let hits = b.scan(&unit(0, 1 << 32), &AtomicBool::new(true)).unwrap();
         assert!(hits.is_empty());
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn scrypt_cpu_chunk_is_about_a_second_of_work() {
+        let mut b = ScryptCpu::new(2);
+        assert!(b.chunk() <= 1 << 14, "cold chunk too big: {}", b.chunk());
+        b.scan(&unit(0, 4096), &AtomicBool::new(false)).unwrap();
+        let c = b.chunk() as f64;
+        let r = b.hashrate();
+        assert!(
+            c >= r * 0.5 && c <= r * 2.0 + 512.0,
+            "chunk {c} vs rate {r}"
+        );
     }
 
     #[test]
