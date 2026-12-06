@@ -20,6 +20,10 @@ jobs:
     container: ubuntu:20.04
     env:
       DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        # Container steps default to sh, which lacks pipefail.
+        shell: bash
     steps:
       - name: Build tools and OpenCL loader
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential binutils ocl-icd-opencl-dev
