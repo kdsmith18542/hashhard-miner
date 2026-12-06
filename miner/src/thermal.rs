@@ -3,7 +3,7 @@
 
 use crate::backend::{Backend, Candidate, WorkUnit};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Returns °C; 0 or less means "unknown".
 pub type TempReader = Box<dyn FnMut() -> i32 + Send>;
@@ -35,6 +35,8 @@ pub struct Guarded {
     read: TempReader,
     poll: Duration,
     last: Option<i32>,
+    /// When the sensor was last read: at most one read per `poll`.
+    read_at: Option<Instant>,
     reads: usize,
     warned: bool,
 }
@@ -48,6 +50,7 @@ impl Guarded {
             read,
             poll,
             last: None,
+            read_at: None,
             reads: 0,
             warned: false,
         }
@@ -55,6 +58,7 @@ impl Guarded {
 
     fn read(&mut self) -> Option<i32> {
         self.reads += 1;
+        self.read_at = Some(Instant::now());
         let t = (self.read)();
         self.last = (t > 0).then_some(t);
         self.last
@@ -83,7 +87,10 @@ impl Backend for Guarded {
     }
 
     fn scan(&mut self, w: &WorkUnit, stop: &AtomicBool) -> Result<Vec<Candidate>, String> {
-        match self.read() {
+        // Reading spawns nvidia-smi or walks hwmon: once per poll is plenty.
+        let fresh = self.read_at.is_some_and(|t| t.elapsed() < self.poll);
+        let temp = if fresh { self.last } else { self.read() };
+        match temp {
             None => {
                 if !self.warned {
                     self.warned = true;
@@ -193,6 +200,22 @@ mod tests {
         let hits = g.scan(&unit(), &AtomicBool::new(true)).unwrap();
         assert!(hits.is_empty());
         assert_eq!(scans.load(Ordering::SeqCst), 0, "no hashing while hot");
+    }
+
+    #[test]
+    fn guard_reads_at_most_once_per_poll() {
+        let scans = Arc::new(AtomicUsize::new(0));
+        let mut g = Guarded::new(
+            Box::new(Count(scans.clone())),
+            80,
+            reader(vec![60]),
+            Duration::from_secs(3600),
+        );
+        for _ in 0..5 {
+            g.scan(&unit(), &AtomicBool::new(false)).unwrap();
+        }
+        assert_eq!(scans.load(Ordering::SeqCst), 5);
+        assert_eq!(g.reads(), 1, "nvidia-smi must not run on every scan");
     }
 
     #[test]

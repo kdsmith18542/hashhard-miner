@@ -3,6 +3,8 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Build (and check) without publishing: the release job runs only on tags.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,11 +15,16 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    # Built on Ubuntu 20.04 (glibc 2.31) so the binaries also start on
+    # older distros and HiveOS images; ubuntu-latest's glibc would be the floor.
+    container: ubuntu:20.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
     steps:
+      - name: Build tools and OpenCL loader
+        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git build-essential binutils ocl-icd-opencl-dev
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: OpenCL loader
-        run: sudo apt-get update && sudo apt-get install -y ocl-icd-opencl-dev
       - name: Build both variants
         run: |
           set -euo pipefail
@@ -28,6 +35,10 @@ jobs:
           cp target-cpu/release/hashhard-miner dist/hashhard-miner-cpu
           dist/hashhard-miner-cpu --version
           dist/hashhard-miner-cpu --algo scrypt --kat --cpu --threads 2
+          # Refuse to ship anything that needs a glibc newer than 2.31.
+          need=$(objdump -T dist/hashhard-miner dist/hashhard-miner-cpu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "newest glibc symbol: $need"
+          [ "$(printf '%s\nGLIBC_2.31\n' "$need" | sort -V | tail -1)" = GLIBC_2.31 ]
           cp LICENSE README.md RELEASE_NOTES.md dist/
           tar -C dist -czf "hashhard-miner-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" .
       - uses: actions/upload-artifact@v4
@@ -70,6 +81,7 @@ jobs:
 
   release:
     needs: [linux, windows]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

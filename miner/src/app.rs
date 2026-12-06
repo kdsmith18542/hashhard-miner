@@ -37,6 +37,19 @@ fn cores() -> usize {
 }
 
 /// One backend per selected device, wrapped by the thermal guard when asked.
+/// `--max-temp` can read only the first GPU's temperature (lm-miner's reader
+/// at the pinned rev), so with several GPUs it would guard every card on
+/// card 0's reading. Refuse rather than leave a hot card unguarded.
+fn thermal_check(max_temp: Option<i32>, gpus: usize) -> Result<(), String> {
+    if max_temp.is_some() && gpus > 1 {
+        return Err(format!(
+            "--max-temp reads only the first GPU's temperature, and {gpus} GPUs are selected: \
+             run one miner per card (--device N, see --list-devices), or drop --max-temp"
+        ));
+    }
+    Ok(())
+}
+
 pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, String> {
     if a.gpu && !OPENCL {
         return Err(
@@ -45,6 +58,13 @@ pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, Str
         );
     }
     let specs = select_devices(a, &gpus(), cores())?;
+    thermal_check(
+        a.max_temp,
+        specs
+            .iter()
+            .filter(|s| matches!(s, DeviceSpec::Gpu(_)))
+            .count(),
+    )?;
     let mut out: Vec<Box<dyn Backend>> = Vec::new();
     for spec in specs {
         let (b, reader): (Box<dyn Backend>, _) = match (spec, algo) {
@@ -264,6 +284,15 @@ mod tests {
             threads: Some(2),
             ..Args::default()
         }
+    }
+
+    #[test]
+    fn max_temp_refuses_more_than_one_gpu() {
+        assert!(thermal_check(None, 4).is_ok());
+        assert!(thermal_check(Some(80), 0).is_ok());
+        assert!(thermal_check(Some(80), 1).is_ok());
+        let e = thermal_check(Some(80), 2).unwrap_err();
+        assert!(e.contains("--device"), "{e}");
     }
 
     #[test]

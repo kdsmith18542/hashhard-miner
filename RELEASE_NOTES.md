@@ -14,6 +14,9 @@ source: https://github.com/kdsmith18542/hashhard-miner. No dev fee, no telemetry
 `hashhard-miner` needs an OpenCL GPU driver installed (NVIDIA or AMD), even to
 mine on the CPU. On a machine without one, use `hashhard-miner-cpu`.
 
+Linux builds need glibc 2.31 or newer (Ubuntu 20.04, Debian 11, and HiveOS
+images built on Ubuntu 20.04 or later).
+
 ## Support status
 
 - **Linux + NVIDIA**: tested (GTX 1080).

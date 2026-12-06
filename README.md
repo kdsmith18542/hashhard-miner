@@ -24,6 +24,8 @@ miner talks only to the pools you name.
 - **Failover:** repeat `--pool`; pools are tried in order and reconnects back off
   from 1 s to 60 s.
 - **Safety:** `--max-temp C` pauses a device above C °C and resumes at C−5.
+  It reads the first GPU's temperature only, so it is refused with more than
+  one GPU selected: run one miner per card (`--device N`).
 - **Checks:** `--kat` makes every device find a known block's nonce; `--bench`
   measures hash rate; `--autotune` tunes the Scrypt GPU kernel.
 - **Output:** a status line per device every 30 s; `--json` prints one
