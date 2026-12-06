@@ -1,8 +1,94 @@
-//! Merged V1 client (LuckyHash): Task 8.
+//! Merged V1 client (LuckyHash), as HashHard's merged pool serves it
+//! (hh-stratum `merged_server.rs`, docs/12): subscribe → `[subs, "", 0]`;
+//! authorize `[PARENT.CHILD[.rig], invite]`; notify `[job_id, header_hex,
+//! height, pool_target, parent_target, child_target, clean]`; submit
+//! `[worker, job_id, nonce_hex16]`. The share target rides in every notify
+//! (vardiff re-sends the job); there is no `set_difficulty`.
 
+use super::conn::{error_text, Conn};
 use super::SessionCtx;
+use crate::backend::{TemplateKind, WorkTemplate};
+use crate::hex::unhex;
+use crate::lucky::preimage;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-pub(crate) fn session(_stream: TcpStream, _ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
-    Err("luckyhash client not built yet".into())
+fn target(v: &Value, what: &str) -> Result<[u8; 32], String> {
+    let b = unhex(v.as_str().ok_or(format!("notify: {what} missing"))?)?;
+    b.try_into()
+        .map_err(|_| format!("notify: {what} is not 32 bytes"))
+}
+
+/// Runs one connection. `Ok(true)` once a job arrived.
+pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
+    while ctx.rx.try_recv().is_ok() {}
+    let floor = *ctx.generation + 1;
+    let mut c = Conn::new(stream)?;
+    c.call("mining.subscribe", json!([]))?;
+    let auth = c.call("mining.authorize", json!([ctx.cfg.user, ctx.cfg.pass]))?;
+    // Job id -> generation that introduced it.
+    let mut jobs: HashMap<String, u64> = HashMap::new();
+    let mut pending: HashSet<u64> = HashSet::new();
+    let mut got_job = false;
+    loop {
+        if ctx.stop.load(Ordering::SeqCst) {
+            return Ok(got_job);
+        }
+        while let Ok(h) = ctx.rx.try_recv() {
+            if h.generation < floor || !jobs.contains_key(&h.job_id) {
+                continue;
+            }
+            let id = c.call(
+                "mining.submit",
+                json!([ctx.cfg.user, h.job_id, format!("{:016x}", h.nonce)]),
+            )?;
+            pending.insert(id);
+        }
+        let Some(m) = c.recv(Duration::from_millis(20))? else {
+            continue;
+        };
+        match (m["method"].as_str(), m["id"].as_u64()) {
+            (Some("mining.notify"), _) => {
+                let p = &m["params"];
+                let job_id = p[0].as_str().ok_or("notify: job id missing")?.to_string();
+                let pre = preimage(p[1].as_str().ok_or("notify: header missing")?)?;
+                let height = p[2].as_u64().ok_or("notify: height missing")?;
+                let pool_target = target(&p[3], "pool target")?;
+                let clean = p[6].as_bool().unwrap_or(false) || !got_job;
+                *ctx.generation += 1;
+                if clean {
+                    jobs.clear();
+                }
+                jobs.insert(job_id.clone(), *ctx.generation);
+                ctx.rig.set_work(WorkTemplate {
+                    job_id: job_id.clone(),
+                    target: pool_target,
+                    generation: *ctx.generation,
+                    clean,
+                    kind: TemplateKind::Lucky {
+                        preimage: pre,
+                        height,
+                    },
+                });
+                got_job = true;
+                ctx.report
+                    .info(&format!("new job {job_id} at height {height}"));
+            }
+            (Some(other), _) => ctx.report.info(&format!("ignoring {other}")),
+            (None, Some(i)) if i == auth => {
+                if m["result"] != Value::Bool(true) {
+                    return Err(format!("login refused: {}", error_text(&m)));
+                }
+            }
+            (None, Some(i)) if pending.remove(&i) => {
+                let ok = m["result"] == Value::Bool(true);
+                ctx.report
+                    .share(ok, &if ok { String::new() } else { error_text(&m) });
+            }
+            _ => {}
+        }
+    }
 }

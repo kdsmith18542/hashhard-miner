@@ -81,3 +81,25 @@ pub(crate) fn error_text(m: &Value) -> String {
         e => e.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::error_text;
+    use serde_json::json;
+
+    #[test]
+    fn error_text_reads_array_and_object_errors() {
+        assert_eq!(
+            error_text(&json!({"error": [23, "low difficulty share", null]})),
+            "low difficulty share"
+        );
+        assert_eq!(
+            error_text(&json!({"error": {"code": 21, "message": "stale job"}})),
+            "stale job"
+        );
+        assert_eq!(
+            error_text(&json!({"error": null, "result": false})),
+            "rejected"
+        );
+    }
+}

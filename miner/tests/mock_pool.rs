@@ -181,3 +181,142 @@ fn scrypt_fails_over_to_second_pool() {
     });
     assert!(submits.lock().unwrap().iter().any(|x| x.2));
 }
+
+// ---- merged V1 (LuckyHash) --------------------------------------------------
+
+use hashhard_miner::lucky::cpu::LuckyCpu;
+use hashhard_miner::lucky::{preimage, reference};
+
+const KAT1_FIELDS: &str = "040001004be05ab8615f0ed0cfc6b627f49b4ca17fdca6ff38bfad1c24a8e36b30301f94f9d75f34cf2c618fed558dfab13770b157e5f4d6d238ec7a7675dc9c7de7dd2afbc2f4300c01f0b7820d00e3347c8da4ee614674376cbc45359daa54f9b5493e9e40de6a497e091e";
+
+/// ~1 in 256 LuckyHash digests meet this.
+fn easy_target() -> [u8; 32] {
+    let mut t = [0xff; 32];
+    t[0] = 0;
+    t
+}
+
+/// Merged V1 mock, as hh-stratum's merged_server speaks it: 7-param notify,
+/// 3-param submit with a 16-hex u64 nonce, checked with the reference hash.
+fn spawn_merged_pool(drop_after_first: bool) -> (SocketAddr, Submits) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let submits: Submits = Arc::default();
+    let seen = submits.clone();
+    std::thread::spawn(move || {
+        for (conn, s) in l.incoming().enumerate() {
+            let Ok(s) = s else { continue };
+            let seen = seen.clone();
+            std::thread::spawn(move || serve_merged(s, conn, drop_after_first, &seen));
+        }
+    });
+    (addr, submits)
+}
+
+fn serve_merged(s: TcpStream, conn: usize, drop_after_first: bool, seen: &Submits) {
+    let mut w = s.try_clone().unwrap();
+    let job_id = format!("m{conn}");
+    let hex = |b: &[u8]| hashhard_miner::hex::hex(b);
+    let pre = preimage(KAT1_FIELDS).unwrap();
+    for line in BufReader::new(s).lines() {
+        let Ok(line) = line else { return };
+        let m: Value = serde_json::from_str(&line).unwrap();
+        let id = m["id"].clone();
+        match m["method"].as_str().unwrap_or("") {
+            "mining.subscribe" => send(
+                &mut w,
+                &json!({"id": id, "result": [["mining.notify", "sid"], "", 0], "error": null}),
+            ),
+            "mining.authorize" => {
+                send(&mut w, &json!({"id": id, "result": true, "error": null}));
+                send(
+                    &mut w,
+                    &json!({"id": null, "method": "mining.notify", "params": [
+                    job_id, KAT1_FIELDS, 827, hex(&easy_target()), hex(&[0u8; 32]), hex(&[0u8; 32]), true]}),
+                );
+            }
+            "mining.submit" => {
+                let p = &m["params"];
+                let nonce_hex = p[2].as_str().unwrap_or("");
+                let ok = p[1] == job_id.as_str()
+                    && nonce_hex.len() == 16
+                    && u64::from_str_radix(nonce_hex, 16)
+                        .is_ok_and(|n| reference(&pre, 827, n) <= easy_target());
+                seen.lock()
+                    .unwrap()
+                    .push((conn, p[1].as_str().unwrap_or("").to_string(), ok));
+                let resp = if ok {
+                    json!({"id": id, "result": true, "error": null})
+                } else {
+                    json!({"id": id, "result": null, "error": [23, "low difficulty share", null]})
+                };
+                send(&mut w, &resp);
+                if ok && drop_after_first {
+                    return;
+                }
+            }
+            _ => send(
+                &mut w,
+                &json!({"id": id, "result": null, "error": [-32601, "unknown", null]}),
+            ),
+        }
+    }
+}
+
+fn mine_lucky(
+    pools: Vec<String>,
+    submits: &Submits,
+    done: impl Fn(&[(usize, String, bool)]) -> bool,
+) -> Arc<Reporter> {
+    let (tx, rx) = channel();
+    let rig = Rig::start(vec![Box::new(LuckyCpu::new(2)) as Box<dyn Backend>], tx);
+    let report = Arc::new(Reporter::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let cfg = PoolConfig {
+        pools,
+        user: "LKYLaddr.TRLaddr.rig".into(),
+        pass: String::new(),
+        algo: Algo::Luckyhash,
+    };
+    let (r2, s2) = (report.clone(), stop.clone());
+    let client = std::thread::spawn(move || {
+        run_pools(&cfg, &rig, &rx, &r2, &s2);
+        rig.stop();
+    });
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(60) && !done(&submits.lock().unwrap()) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop.store(true, Ordering::SeqCst);
+    client.join().unwrap();
+    report
+}
+
+#[test]
+fn luckyhash_mines_mock_pool() {
+    let (addr, submits) = spawn_merged_pool(false);
+    let report = mine_lucky(vec![addr.to_string()], &submits, |s| {
+        s.iter().filter(|x| x.2).count() >= 2
+    });
+    let s = submits.lock().unwrap();
+    assert!(s.iter().filter(|x| x.2).count() >= 2, "{s:?}");
+    assert!(s.iter().all(|x| x.2), "rejected share: {s:?}");
+    assert!(report.accepted() >= 2);
+}
+
+#[test]
+fn luckyhash_reconnects_after_pool_drop() {
+    let (addr, submits) = spawn_merged_pool(true);
+    mine_lucky(vec![addr.to_string()], &submits, |s| {
+        s.iter().any(|x| x.0 >= 1 && x.2)
+    });
+    let s = submits.lock().unwrap();
+    assert!(
+        s.iter().any(|x| x.0 >= 1 && x.2),
+        "no accepted share after reconnect: {s:?}"
+    );
+    assert!(
+        s.iter().all(|(conn, job, _)| *job == format!("m{conn}")),
+        "stale job submitted: {s:?}"
+    );
+}
