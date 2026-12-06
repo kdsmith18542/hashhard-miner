@@ -9,6 +9,10 @@ use crate::hex::unhex;
 use scrypt::Params;
 
 pub mod cpu;
+#[cfg(feature = "opencl")]
+pub mod gpu;
+#[cfg(feature = "opencl")]
+pub mod opencl;
 
 /// Bitcoin-style header length.
 pub const HEADER_LEN: usize = 80;
