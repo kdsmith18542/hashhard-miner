@@ -78,6 +78,11 @@ pub(crate) fn error_text(m: &Value) -> String {
             .and_then(Value::as_str)
             .unwrap_or("rejected")
             .to_string(),
+        Value::Object(o) => o
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("rejected")
+            .to_string(),
         e => e.to_string(),
     }
 }
