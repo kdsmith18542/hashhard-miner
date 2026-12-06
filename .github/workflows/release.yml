@@ -70,12 +70,12 @@ jobs:
       - name: OpenCL import library (Khronos OpenCL-SDK)
         env:
           # Khronos publishes no digest for this asset; pinned from a CI download.
-          SDK_SHA256: ""
+          SDK_SHA256: "f849524be3691b0e601b3dc50e2aaa458af0b4e3357b5d17525e8a3ecb44f3f6"
         run: |
           set -euo pipefail
           curl -sSfL -o sdk.zip https://github.com/KhronosGroup/OpenCL-SDK/releases/download/v2024.10.24/OpenCL-SDK-v2024.10.24-Win-x64.zip
           echo "sdk.zip sha256: $(sha256sum sdk.zip | cut -d' ' -f1)"
-          [ -z "$SDK_SHA256" ] || echo "$SDK_SHA256  sdk.zip" | sha256sum -c -
+          echo "$SDK_SHA256  sdk.zip" | sha256sum -c -
           7z x -y -osdk sdk.zip > /dev/null
           LIB=$(dirname "$(find "$PWD/sdk" -iname OpenCL.lib | head -1)")
           echo "OPENCL_LIB=$(cygpath -w "$LIB")" >> "$GITHUB_ENV"

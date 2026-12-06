@@ -53,6 +53,7 @@ jobs:
         if: matrix.features == ''
         run: |
           curl -sSfL -o sdk.zip https://github.com/KhronosGroup/OpenCL-SDK/releases/download/v2024.10.24/OpenCL-SDK-v2024.10.24-Win-x64.zip
+          echo "f849524be3691b0e601b3dc50e2aaa458af0b4e3357b5d17525e8a3ecb44f3f6  sdk.zip" | sha256sum -c -
           7z x -y -osdk sdk.zip > /dev/null
           LIB=$(dirname "$(find "$PWD/sdk" -iname OpenCL.lib | head -1)")
           echo "Import lib dir: $LIB"
