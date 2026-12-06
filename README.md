@@ -1,9 +1,43 @@
 # hashhard-miner
 
 CPU and GPU miner for the [HashHard](https://hashhard.cc) pools, covering every
-algorithm the pool hosts: **Scrypt** (Litecoin, with Dogecoin, Soqucoin and
-CorgiCoin merged) and **LuckyHash** (Lucky Lode, with Trellis merged).
-Linux and Windows, x86_64. GPL-3.0-only. No dev fee and no telemetry: the
-miner talks only to the pool you name.
+algorithm the pool hosts:
 
-Work in progress. Usage, downloads and release notes land with v0.1.0.
+| `--algo` | Pool | Coins |
+|---|---|---|
+| `scrypt` | `hashhard.cc:3345` | Litecoin, with Dogecoin, Soqucoin and CorgiCoin merged |
+| `luckyhash` | `hashhard.cc:3344` | Lucky Lode, with Trellis merged |
+
+Linux and Windows, x86_64. GPL-3.0-only. No dev fee and no telemetry: the
+miner talks only to the pools you name.
+
+## Usage
+
+    hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1...,corg=C..."
+    hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
+
+- **Login:** Scrypt: your Litecoin address (`.rig` optional); child-chain payout
+  addresses go in `--pass` as `coin=address`, comma-separated. LuckyHash: your
+  Lucky Lode address, then your Trellis address (`LKYL.TRL[.rig]`).
+- **Devices:** every GPU by default, else the CPU. `--cpu`, `--gpu` (both
+  allowed), `--threads N`, `--device N` (see `--list-devices`).
+- **Failover:** repeat `--pool`; pools are tried in order and reconnects back off
+  from 1 s to 60 s.
+- **Safety:** `--max-temp C` pauses a device above C °C and resumes at C−5.
+- **Checks:** `--kat` makes every device find a known block's nonce; `--bench`
+  measures hash rate; `--autotune` tunes the Scrypt GPU kernel.
+- **Output:** a status line per device every 30 s; `--json` prints one
+  `{"v":1,...}` object per line instead.
+
+Two builds per OS: `hashhard-miner` (GPU + CPU; needs an OpenCL driver to start)
+and `hashhard-miner-cpu` (CPU only, starts anywhere). ASIC miners don't need this
+program: point the ASIC at `stratum+tcp://hashhard.cc:3345`.
+
+## Building
+
+    cargo build --release                         # GPU + CPU (links OpenCL)
+    cargo build --release --no-default-features   # CPU only
+
+LuckyHash comes from the public [LuckyLode](https://github.com/kdsmith18542/LuckyLode)
+repository, pinned to a commit in `miner/Cargo.toml`. Release notes and support
+status: [RELEASE_NOTES.md](RELEASE_NOTES.md).

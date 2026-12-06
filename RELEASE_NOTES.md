@@ -1,0 +1,33 @@
+# hashhard-miner
+
+CPU and GPU miner for the [HashHard](https://hashhard.cc) pools. GPL-3.0-only;
+source: https://github.com/kdsmith18542/hashhard-miner. No dev fee, no telemetry.
+
+## Downloads
+
+| File | Contents |
+|---|---|
+| `hashhard-miner-<version>-linux-x86_64.tar.gz` | `hashhard-miner` (GPU + CPU) and `hashhard-miner-cpu` |
+| `hashhard-miner-<version>-windows-x86_64.zip` | `hashhard-miner.exe` (GPU + CPU) and `hashhard-miner-cpu.exe` |
+| `SHA256SUMS` | checksums of both archives; also published on hashhard.cc/help |
+
+`hashhard-miner` needs an OpenCL GPU driver installed (NVIDIA or AMD), even to
+mine on the CPU. On a machine without one, use `hashhard-miner-cpu`.
+
+## Support status
+
+- **Linux + NVIDIA**: tested (GTX 1080).
+- **Windows**: *experimental* until it has been tested on real hardware. The
+  build and the CPU known-answer test run in CI.
+- **AMD GPUs**: *experimental, untested*. OpenCL is vendor-neutral, but the
+  kernels are tuned only for NVIDIA Pascal.
+
+Antivirus tools often flag cryptocurrency miners. Check the SHA-256 of your
+download against `SHA256SUMS` here and on hashhard.cc/help before allowing it.
+
+## Quick start
+
+    hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1...,corg=C..."
+    hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
+    hashhard-miner --list-devices    # GPUs and their --device numbers
+    hashhard-miner --algo scrypt --kat   # check every device against a known block

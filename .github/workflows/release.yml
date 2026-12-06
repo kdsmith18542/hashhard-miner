@@ -1,0 +1,90 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: OpenCL loader
+        run: sudo apt-get update && sudo apt-get install -y ocl-icd-opencl-dev
+      - name: Build both variants
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo build --release
+          cp target/release/hashhard-miner dist/hashhard-miner
+          cargo build --release --no-default-features --target-dir target-cpu
+          cp target-cpu/release/hashhard-miner dist/hashhard-miner-cpu
+          dist/hashhard-miner-cpu --version
+          dist/hashhard-miner-cpu --algo scrypt --kat --cpu --threads 2
+          cp LICENSE README.md RELEASE_NOTES.md dist/
+          tar -C dist -czf "hashhard-miner-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: hashhard-miner-*-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+      - name: OpenCL import library (Khronos OpenCL-SDK)
+        run: |
+          curl -sSfL -o sdk.zip https://github.com/KhronosGroup/OpenCL-SDK/releases/download/v2024.10.24/OpenCL-SDK-v2024.10.24-Win-x64.zip
+          7z x -y -osdk sdk.zip > /dev/null
+          LIB=$(dirname "$(find "$PWD/sdk" -iname OpenCL.lib | head -1)")
+          echo "OPENCL_LIB=$(cygpath -w "$LIB")" >> "$GITHUB_ENV"
+      - name: Build both variants
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          RUSTFLAGS="-L native=$OPENCL_LIB" cargo build --release
+          cp target/release/hashhard-miner.exe dist/hashhard-miner.exe
+          cargo build --release --no-default-features --target-dir target-cpu
+          cp target-cpu/release/hashhard-miner.exe dist/hashhard-miner-cpu.exe
+          dist/hashhard-miner-cpu.exe --version
+          dist/hashhard-miner-cpu.exe --algo scrypt --kat --cpu --threads 2
+          cp LICENSE README.md RELEASE_NOTES.md dist/
+          (cd dist && 7z a "../hashhard-miner-${GITHUB_REF_NAME}-windows-x86_64.zip" . > /dev/null)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: hashhard-miner-*-windows-x86_64.zip
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Checksums and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum hashhard-miner-*.tar.gz hashhard-miner-*.zip > SHA256SUMS
+          cat SHA256SUMS
+          PRE=""
+          case "$GITHUB_REF_NAME" in *-*) PRE="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" $PRE --title "hashhard-miner $GITHUB_REF_NAME" \
+            --notes-file RELEASE_NOTES.md \
+            hashhard-miner-*.tar.gz hashhard-miner-*.zip SHA256SUMS
