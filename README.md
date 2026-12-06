@@ -16,9 +16,13 @@ miner talks only to the pools you name.
     hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1...,corg=C..."
     hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
 
-- **Login:** Scrypt: your Litecoin address (`.rig` optional); child-chain payout
-  addresses go in `--pass` as `coin=address`, comma-separated. LuckyHash: your
-  Lucky Lode address, then your Trellis address (`LKYL.TRL[.rig]`).
+- **Login:** your addresses pick the coins you are paid in. Scrypt: your
+  Litecoin address (`.rig` optional), with child-chain payout addresses in
+  `--pass` as `coin=address`, comma-separated; or one coin's address alone
+  (e.g. `--user D....rig`) to be paid in that coin only. LuckyHash: your Lucky
+  Lode address, then your Trellis address (`LKYL.TRL[.rig]`); give only one of
+  them (`LKYL[.rig]` or `TRL[.rig]`) to be paid in that coin only. A coin you
+  leave out pays the miners who named an address for it.
 - **Devices:** every GPU by default, else the CPU. `--cpu`, `--gpu` (both
   allowed), `--threads N`, `--device N` (see `--list-devices`).
 - **Failover:** repeat `--pool`; pools are tried in order and reconnects back off
