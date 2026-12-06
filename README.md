@@ -21,8 +21,9 @@ miner talks only to the pools you name.
   `--pass` as `coin=address`, comma-separated; or one coin's address alone
   (e.g. `--user D....rig`) to be paid in that coin only. LuckyHash: your Lucky
   Lode address, then your Trellis address (`LKYL.TRL[.rig]`); give only one of
-  them (`LKYL[.rig]` or `TRL[.rig]`) to be paid in that coin only. A coin you
-  leave out pays the miners who named an address for it.
+  them (`LKYL[.rig]` or `TRL[.rig]`) to be paid in that coin only. If you leave
+  out a merged coin's address, your share of its rewards is forfeited to the
+  pool and its operator.
 - **Devices:** every GPU by default, else the CPU. `--cpu`, `--gpu` (both
   allowed), `--threads N`, `--device N` (see `--list-devices`).
 - **Failover:** repeat `--pool`; pools are tried in order and reconnects back off
