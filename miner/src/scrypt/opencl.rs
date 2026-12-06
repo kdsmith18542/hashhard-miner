@@ -144,8 +144,9 @@ fn check(code: i32, what: &str) -> Result<(), String> {
     }
 }
 
-/// Every OpenCL GPU across all platforms, in the order `open` indexes them.
-fn gpu_devices() -> Result<Vec<Handle>, String> {
+/// Every OpenCL GPU across all platforms, in the order `open` indexes them,
+/// with its platform and its index among that platform's GPUs.
+fn gpu_devices() -> Result<Vec<(usize, usize, Handle)>, String> {
     unsafe {
         let mut np = 0u32;
         check(
@@ -158,7 +159,7 @@ fn gpu_devices() -> Result<Vec<Handle>, String> {
             "platforms",
         )?;
         let mut devices = Vec::new();
-        for p in plats {
+        for (pi, p) in plats.into_iter().enumerate() {
             let mut nd = 0u32;
             if clGetDeviceIDs(p, CL_DEVICE_TYPE_GPU, 0, ptr::null_mut(), &mut nd) != 0 || nd == 0 {
                 continue;
@@ -168,7 +169,7 @@ fn gpu_devices() -> Result<Vec<Handle>, String> {
                 clGetDeviceIDs(p, CL_DEVICE_TYPE_GPU, nd, ds.as_mut_ptr(), ptr::null_mut()),
                 "devices",
             )?;
-            devices.extend(ds);
+            devices.extend(ds.into_iter().enumerate().map(|(di, d)| (pi, di, d)));
         }
         Ok(devices)
     }
@@ -185,14 +186,19 @@ fn device_name(dev: Handle) -> String {
     String::from_utf8_lossy(&name[..len.saturating_sub(1)]).into_owned()
 }
 
-/// `(index, name)` of every OpenCL GPU; empty when there is no driver or GPU.
+/// Every OpenCL GPU; empty when there is no driver or GPU.
 #[must_use]
-pub fn list_devices() -> Vec<(usize, String)> {
+pub fn list_devices() -> Vec<crate::cli::GpuInfo> {
     gpu_devices()
         .unwrap_or_default()
         .into_iter()
-        .map(device_name)
         .enumerate()
+        .map(|(index, (platform, device, h))| crate::cli::GpuInfo {
+            index,
+            platform,
+            device,
+            name: device_name(h),
+        })
         .collect()
 }
 
@@ -234,8 +240,9 @@ impl ScryptGpu {
         }
         unsafe {
             let devices = gpu_devices()?;
-            let dev = *devices
+            let dev = devices
                 .get(index)
+                .map(|d| d.2)
                 .ok_or(format!("no GPU #{index} ({} found)", devices.len()))?;
             let mut name = vec![0u8; 256];
             let mut len = 0usize;

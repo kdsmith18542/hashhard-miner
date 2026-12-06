@@ -14,6 +14,10 @@ pub mod gpu;
 #[cfg(feature = "opencl")]
 pub mod opencl;
 
+/// Litecoin mainnet genesis header and nonce: the CPU/GPU known answer.
+pub const GENESIS_HEADER: &str = "010000000000000000000000000000000000000000000000000000000000000000000000d9ced4ed1130f7b7faad9be25323ffafa33232a17c3edf6cfd97bee6bafbdd97b9aa8e4ef0ff0f1ecd513f7c";
+pub const GENESIS_NONCE: u64 = 2_084_524_493;
+
 /// Bitcoin-style header length.
 pub const HEADER_LEN: usize = 80;
 

@@ -1,0 +1,288 @@
+//! Commands: mine, bench, kat, autotune, list-devices.
+
+use crate::backend::{Backend, Rig, Work, WorkUnit};
+use crate::cli::{select_devices, Args, DeviceSpec, GpuInfo};
+use crate::hex::unhex;
+use crate::lucky::{self, cpu::LuckyCpu};
+use crate::report::{status_json, status_line, Reporter};
+use crate::scrypt::{self, cpu::ScryptCpu};
+use crate::thermal::{cpu_reader, gpu_reader, Guarded};
+use crate::wire::{run_pools, Algo, PoolConfig};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// True in the GPU build.
+pub const OPENCL: bool = cfg!(feature = "opencl");
+
+/// Seconds between status lines.
+const STATUS_EVERY: Duration = Duration::from_secs(30);
+
+/// Every OpenCL GPU (empty in the CPU build).
+#[must_use]
+pub fn gpus() -> Vec<GpuInfo> {
+    #[cfg(feature = "opencl")]
+    {
+        scrypt::opencl::list_devices()
+    }
+    #[cfg(not(feature = "opencl"))]
+    {
+        Vec::new()
+    }
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+/// One backend per selected device, wrapped by the thermal guard when asked.
+pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, String> {
+    if a.gpu && !OPENCL {
+        return Err(
+            "this is the CPU-only build (hashhard-miner-cpu): download hashhard-miner for GPUs"
+                .into(),
+        );
+    }
+    let specs = select_devices(a, &gpus(), cores())?;
+    let mut out: Vec<Box<dyn Backend>> = Vec::new();
+    for spec in specs {
+        let (b, reader): (Box<dyn Backend>, _) = match (spec, algo) {
+            (DeviceSpec::Cpu { threads }, Algo::Scrypt) => {
+                (Box::new(ScryptCpu::new(threads)), cpu_reader())
+            }
+            (DeviceSpec::Cpu { threads }, Algo::Luckyhash) => {
+                (Box::new(LuckyCpu::new(threads)), cpu_reader())
+            }
+            (DeviceSpec::Gpu(g), algo) => (open_gpu(a, &g, algo)?, gpu_reader()),
+        };
+        out.push(match a.max_temp {
+            Some(max) => Box::new(Guarded::new(b, max, reader, Duration::from_secs(2))),
+            None => b,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "opencl")]
+fn open_gpu(a: &Args, g: &GpuInfo, algo: Algo) -> Result<Box<dyn Backend>, String> {
+    use crate::scrypt::gpu::{ScryptGpuBackend, Tune};
+    Ok(match algo {
+        Algo::Scrypt => {
+            let tune = Tune {
+                work_group: 64,
+                lookup_gap: a.lookup_gap.unwrap_or(8),
+            };
+            Box::new(ScryptGpuBackend::open(
+                g.index,
+                a.gpu_threads.unwrap_or(7680),
+                tune,
+            )?)
+        }
+        Algo::Luckyhash => Box::new(lucky::gpu::LuckyGpu::open(
+            g.platform,
+            g.device,
+            a.gpu_batch.unwrap_or(512),
+        )?),
+    })
+}
+
+#[cfg(not(feature = "opencl"))]
+fn open_gpu(_a: &Args, _g: &GpuInfo, _algo: Algo) -> Result<Box<dyn Backend>, String> {
+    Err("this is the CPU-only build (hashhard-miner-cpu)".into())
+}
+
+/// Ctrl-C sets the returned flag (installed once per process).
+#[must_use]
+pub fn stop_on_ctrl_c() -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    if let Err(e) = ctrlc::set_handler(move || s.store(true, Ordering::SeqCst)) {
+        eprintln!("warning: Ctrl-C handler: {e}");
+    }
+    stop
+}
+
+/// Mine until Ctrl-C.
+pub fn mine(a: &Args) -> Result<(), String> {
+    let algo = a.algo.ok_or("--algo is required")?;
+    let backends = build_backends(a, algo)?;
+    let report = Arc::new(Reporter::new(a.json));
+    for b in &backends {
+        report.info(&format!("device: {}", b.name()));
+    }
+    let (tx, rx) = channel();
+    let rig = Arc::new(Rig::start(backends, tx));
+    let stop = stop_on_ctrl_c();
+    let ticker = {
+        let (rig, report, stop) = (rig.clone(), report.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut last = Instant::now();
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(200));
+                if last.elapsed() < STATUS_EVERY {
+                    continue;
+                }
+                last = Instant::now();
+                for (name, rate) in rig.hashrates() {
+                    let (acc, rej) = (report.accepted(), report.rejected());
+                    if report.json() {
+                        println!("{}", status_json(&name, rate, acc, rej, None));
+                    } else {
+                        println!("{}", status_line(&name, rate, acc, rej, None));
+                    }
+                }
+            }
+        })
+    };
+    let cfg = PoolConfig {
+        pools: a.pools.clone(),
+        user: a.user.clone(),
+        pass: a.pass.clone(),
+        algo,
+    };
+    run_pools(&cfg, &rig, &rx, &report, &stop);
+    let _ = ticker.join();
+    if let Ok(rig) = Arc::try_unwrap(rig) {
+        rig.stop();
+    }
+    report.info(&format!(
+        "stopped: {} accepted, {} rejected",
+        report.accepted(),
+        report.rejected()
+    ));
+    Ok(())
+}
+
+/// Work with an impossible target, for timing.
+fn bench_unit(algo: Algo, start: u64, count: u64) -> WorkUnit {
+    let data = match algo {
+        Algo::Scrypt => Work::Scrypt { header: [7u8; 80] },
+        Algo::Luckyhash => Work::Lucky {
+            preimage: vec![7u8; lucky::FIELDS_LEN + 1],
+            height: 1,
+        },
+    };
+    WorkUnit {
+        job_id: "bench".into(),
+        data,
+        target: [0u8; 32],
+        start,
+        count,
+        generation: 1,
+        extra: 0,
+    }
+}
+
+/// Hash rate of every selected device over ~`secs` each.
+pub fn bench(a: &Args, secs: u64) -> Result<Vec<(String, f64)>, String> {
+    let algo = a.algo.ok_or("--algo is required")?;
+    let never = AtomicBool::new(false);
+    let mut out = Vec::new();
+    for mut b in build_backends(a, algo)? {
+        // Warm-up, which also gives the backend its first rate.
+        b.scan(&bench_unit(algo, 0, b.chunk().min(4096)), &never)?;
+        // Scrypt nonces are 32-bit: keep every unit inside that space so
+        // each counted nonce is really hashed.
+        let space = match algo {
+            Algo::Scrypt => 1u64 << 32,
+            Algo::Luckyhash => u64::MAX,
+        };
+        let (t0, mut done, mut start) = (Instant::now(), 0u64, 0u64);
+        while t0.elapsed() < Duration::from_secs(secs) {
+            let n = b.chunk().min(space);
+            if start + n > space {
+                start = 0;
+            }
+            b.scan(&bench_unit(algo, start, n), &never)?;
+            done += n;
+            start += n;
+        }
+        let rate = done as f64 / t0.elapsed().as_secs_f64();
+        out.push((b.name(), rate));
+    }
+    Ok(out)
+}
+
+/// Known answers on every selected device: each must find exactly the
+/// known nonce of a real block near it. Returns one line per device.
+pub fn kat(a: &Args) -> Result<Vec<String>, String> {
+    let algo = a.algo.ok_or("--algo is required")?;
+    let (data, target, nonce) = match algo {
+        Algo::Scrypt => {
+            let h: [u8; 80] = unhex(scrypt::GENESIS_HEADER)?
+                .try_into()
+                .map_err(|_| "genesis length")?;
+            (
+                Work::Scrypt { header: h },
+                scrypt::pow_hash(&h),
+                scrypt::GENESIS_NONCE,
+            )
+        }
+        Algo::Luckyhash => (
+            Work::Lucky {
+                preimage: lucky::preimage(lucky::KAT1_FIELDS)?,
+                height: lucky::KAT1_HEIGHT,
+            },
+            lucky::kat1_target(),
+            lucky::KAT1_NONCE,
+        ),
+    };
+    let never = AtomicBool::new(false);
+    let mut lines = Vec::new();
+    for mut b in build_backends(a, algo)? {
+        let w = WorkUnit {
+            job_id: "kat".into(),
+            data: data.clone(),
+            target,
+            start: nonce - 1000,
+            count: 2000,
+            generation: 1,
+            extra: 0,
+        };
+        let found: Vec<u64> = b.scan(&w, &never)?.into_iter().map(|c| c.nonce).collect();
+        if found != vec![nonce] {
+            return Err(format!(
+                "{}: known-answer test FAILED: found {found:?}, want [{nonce}]",
+                b.name()
+            ));
+        }
+        lines.push(format!("{}: known-answer test passed", b.name()));
+    }
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cpu(algo: Algo) -> Args {
+        Args {
+            algo: Some(algo),
+            cpu: true,
+            threads: Some(2),
+            ..Args::default()
+        }
+    }
+
+    #[test]
+    fn kat_passes_on_cpu_for_both_algorithms() {
+        assert_eq!(
+            kat(&cpu(Algo::Scrypt)).unwrap(),
+            vec!["cpu x2: known-answer test passed"]
+        );
+        assert_eq!(
+            kat(&cpu(Algo::Luckyhash)).unwrap(),
+            vec!["cpu x2: known-answer test passed"]
+        );
+    }
+
+    #[test]
+    fn bench_reports_a_rate_per_device() {
+        let r = bench(&cpu(Algo::Scrypt), 1).unwrap();
+        assert_eq!(r.len(), 1);
+        // Two CPU threads cannot reach 1 MH/s of Scrypt: a larger figure
+        // means nonces were counted without being hashed.
+        assert!(r[0].1 > 0.0 && r[0].1 < 1e6, "implausible rate {}", r[0].1);
+    }
+}
