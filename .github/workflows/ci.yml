@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "--no-default-features"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: OpenCL loader
+        run: sudo apt-get update && sudo apt-get install -y ocl-icd-opencl-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
+      - run: cargo test --workspace ${{ matrix.features }}
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "--no-default-features"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: clippy
+      - name: OpenCL import library (Khronos OpenCL-SDK)
+        if: matrix.features == ''
+        run: |
+          curl -sSfL -o sdk.zip https://github.com/KhronosGroup/OpenCL-SDK/releases/download/v2024.10.24/OpenCL-SDK-v2024.10.24-Win-x64.zip
+          7z x -y -osdk sdk.zip > /dev/null
+          LIB=$(dirname "$(find "$PWD/sdk" -iname OpenCL.lib | head -1)")
+          echo "Import lib dir: $LIB"
+          echo "RUSTFLAGS=-L native=$(cygpath -w "$LIB")" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.features }}
+      - run: cargo clippy --workspace --all-targets ${{ matrix.features }} -- -D warnings
+      - run: cargo build --release ${{ matrix.features }}
+      # The runner has no OpenCL.dll, so a binary linking OpenCL cannot start:
+      # tests run on the CPU build only.
+      - if: matrix.features != ''
+        run: cargo test --workspace ${{ matrix.features }}

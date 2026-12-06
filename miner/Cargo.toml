@@ -1,0 +1,16 @@
+[package]
+name = "hashhard-miner"
+version = "0.1.0"
+edition = "2021"
+description = "HashHard miner: CPU + GPU for every HashHard pool algorithm (Scrypt, LuckyHash)"
+license = "GPL-3.0-only"
+repository = "https://github.com/kdsmith18542/hashhard-miner"
+
+[features]
+default = ["opencl"]
+# OpenCL GPU backends. Off = the `-cpu` build, which starts without an OpenCL driver.
+opencl = ["lm-miner/opencl"]
+
+[dependencies]
+lm-pow = { git = "https://github.com/kdsmith18542/LuckyLode.git", rev = "db20021aaa7c9b2126e02fb76b2091577c17dec6" }
+lm-miner = { git = "https://github.com/kdsmith18542/LuckyLode.git", rev = "db20021aaa7c9b2126e02fb76b2091577c17dec6", default-features = false }
