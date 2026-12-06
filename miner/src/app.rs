@@ -140,6 +140,7 @@ pub fn mine(a: &Args) -> Result<(), String> {
         user: a.user.clone(),
         pass: a.pass.clone(),
         algo,
+        silence: crate::wire::DEFAULT_SILENCE,
     };
     run_pools(&cfg, &rig, &rx, &report, &stop);
     let _ = ticker.join();

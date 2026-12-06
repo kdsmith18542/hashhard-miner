@@ -4,12 +4,14 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(crate) struct Conn {
     w: TcpStream,
     lines: Receiver<Result<Value, String>>,
     next_id: u64,
+    /// When the pool last sent anything.
+    last: Instant,
 }
 
 impl Conn {
@@ -36,6 +38,7 @@ impl Conn {
             w: stream,
             lines,
             next_id: 1,
+            last: Instant::now(),
         })
     }
 
@@ -53,10 +56,18 @@ impl Conn {
         Ok(id)
     }
 
-    /// Next message, `Ok(None)` on timeout.
-    pub(crate) fn recv(&self, t: Duration) -> Result<Option<Value>, String> {
+    /// Next message, `Ok(None)` on timeout. Fails once the pool has been
+    /// silent for longer than `limit`.
+    pub(crate) fn recv(&mut self, t: Duration, limit: Duration) -> Result<Option<Value>, String> {
         match self.lines.recv_timeout(t) {
-            Ok(m) => m.map(Some),
+            Ok(m) => {
+                self.last = Instant::now();
+                m.map(Some)
+            }
+            Err(RecvTimeoutError::Timeout) if self.last.elapsed() > limit => Err(format!(
+                "no message from the pool for {}s",
+                self.last.elapsed().as_secs()
+            )),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err("pool reader stopped".into()),
         }

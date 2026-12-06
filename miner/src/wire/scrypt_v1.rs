@@ -7,7 +7,7 @@ use super::conn::{error_text, Conn};
 use super::SessionCtx;
 use crate::backend::{HeaderFn, TemplateKind, WorkTemplate};
 use crate::hex::{hex, unhex};
-use crate::scrypt::{share_target, Job};
+use crate::scrypt::{meets, share_target, Job};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
@@ -54,6 +54,12 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
             let Some(job) = jobs.get(&h.job_id) else {
                 continue;
             };
+            // The pool judges every submit by its latest set_difficulty,
+            // which can arrive without a new job: a hit found at the old
+            // (easier) target would come back "low difficulty".
+            if !meets(&h.hash, &share_target(diff)) {
+                continue;
+            }
             let id = c.call(
                 "mining.submit",
                 json!([
@@ -66,7 +72,13 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
             )?;
             pending.insert(id);
         }
-        let Some(m) = c.recv(Duration::from_millis(20))? else {
+        // Login gets LOGIN_TIMEOUT; after the first job, the configured silence.
+        let limit = if got_job {
+            ctx.cfg.silence
+        } else {
+            ctx.cfg.silence.min(super::LOGIN_TIMEOUT)
+        };
+        let Some(m) = c.recv(Duration::from_millis(20), limit)? else {
             continue;
         };
         let id = m["id"].as_u64();

@@ -27,7 +27,18 @@ pub struct PoolConfig {
     pub user: String,
     pub pass: String,
     pub algo: Algo,
+    /// Leave a pool that has sent nothing for this long while mining (a hung
+    /// pool or a half-open connection never errors on its own). Login gets
+    /// at most [`LOGIN_TIMEOUT`].
+    pub silence: Duration,
 }
+
+/// Default [`PoolConfig::silence`]: longer than nearly every gap between
+/// Litecoin blocks, after which a pool sends a new job.
+pub const DEFAULT_SILENCE: Duration = Duration::from_secs(600);
+
+/// Longest wait for the pool's answers to subscribe and authorize.
+pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shared by every dialect's session.
 pub(crate) struct SessionCtx<'a> {

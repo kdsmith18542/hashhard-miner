@@ -1,7 +1,7 @@
 //! OpenCL LuckyHash backend over `lm_miner::gpu::GpuSearcher`.
 
 use crate::backend::{Backend, Candidate, Work, WorkUnit};
-use crate::lucky::cpu::all_hits;
+use crate::lucky::cpu::all_hits_counted;
 use crate::lucky::reference;
 use crate::scrypt::meets;
 use lm_miner::gpu::GpuSearcher;
@@ -20,6 +20,8 @@ pub struct LuckyGpu {
     gpu: GpuSearcher,
     label: String,
     rate: f64,
+    /// Nonces in the last measured scan; caps how fast `chunk` may grow.
+    measured: u64,
 }
 
 // The searcher's OpenCL handles are only used from the owning worker thread.
@@ -34,6 +36,7 @@ impl LuckyGpu {
             gpu,
             label,
             rate: 0.0,
+            measured: 0,
         })
     }
 }
@@ -51,7 +54,7 @@ impl Backend for LuckyGpu {
         let policy = MiningPolicy::unguarded();
         let t0 = Instant::now();
         let gpu = &self.gpu;
-        let nonces = all_hits(
+        let (nonces, covered) = all_hits_counted(
             |a, n| {
                 Ok(gpu
                     .search(preimage, *height, &w.target, a, n, &policy)?
@@ -61,9 +64,12 @@ impl Backend for LuckyGpu {
             end,
             stop,
         )?;
+        // Only nonces certainly searched count: a scan cut short by a new
+        // job (stop) must not inflate the rate, which sizes the next chunk.
         let secs = t0.elapsed().as_secs_f64();
-        if secs > 0.0 {
-            self.rate = (end - w.start) as f64 / secs;
+        if secs > 0.0 && covered > 0 {
+            self.rate = covered as f64 / secs;
+            self.measured = covered;
         }
         Ok(nonces
             .into_iter()
@@ -87,7 +93,9 @@ impl Backend for LuckyGpu {
     fn chunk(&self) -> u64 {
         let batch = self.gpu.batch() as u64;
         if self.rate > 0.0 {
-            ((self.rate as u64) / batch).max(1) * batch
+            // About one second of work, growing at most 4x per measured scan.
+            let want = (self.rate as u64).min(self.measured.saturating_mul(4).max(4 * batch));
+            (want / batch).max(1) * batch
         } else {
             4 * batch
         }

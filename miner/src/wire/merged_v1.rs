@@ -11,6 +11,7 @@ use super::SessionCtx;
 use crate::backend::{TemplateKind, WorkTemplate};
 use crate::hex::unhex;
 use crate::lucky::preimage;
+use crate::scrypt::meets;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
@@ -30,8 +31,9 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
     let mut c = Conn::new(stream)?;
     c.call("mining.subscribe", json!([]))?;
     let auth = c.call("mining.authorize", json!([ctx.cfg.user, ctx.cfg.pass]))?;
-    // Job id -> generation that introduced it.
-    let mut jobs: HashMap<String, u64> = HashMap::new();
+    // Job id -> the share target last sent with it (a vardiff re-send keeps
+    // the id and changes the target; the pool applies it at once).
+    let mut jobs: HashMap<String, [u8; 32]> = HashMap::new();
     let mut pending: HashSet<u64> = HashSet::new();
     let mut got_job = false;
     loop {
@@ -39,7 +41,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
             return Ok(got_job);
         }
         while let Ok(h) = ctx.rx.try_recv() {
-            if h.generation < floor || !jobs.contains_key(&h.job_id) {
+            if h.generation < floor || !jobs.get(&h.job_id).is_some_and(|t| meets(&h.hash, t)) {
                 continue;
             }
             let id = c.call(
@@ -48,7 +50,13 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
             )?;
             pending.insert(id);
         }
-        let Some(m) = c.recv(Duration::from_millis(20))? else {
+        // Login gets LOGIN_TIMEOUT; after the first job, the configured silence.
+        let limit = if got_job {
+            ctx.cfg.silence
+        } else {
+            ctx.cfg.silence.min(super::LOGIN_TIMEOUT)
+        };
+        let Some(m) = c.recv(Duration::from_millis(20), limit)? else {
             continue;
         };
         match (m["method"].as_str(), m["id"].as_u64()) {
@@ -68,7 +76,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                 if clean {
                     jobs.clear();
                 }
-                jobs.insert(job_id.clone(), *ctx.generation);
+                jobs.insert(job_id.clone(), pool_target);
                 ctx.rig.set_work(WorkTemplate {
                     job_id: job_id.clone(),
                     target: pool_target,

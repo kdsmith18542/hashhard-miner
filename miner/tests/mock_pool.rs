@@ -33,33 +33,53 @@ fn scrypt_notify(job_id: &str) -> Value {
     ])
 }
 
+/// How the Scrypt mock behaves after the first accepted share.
+#[derive(Clone, Copy, PartialEq)]
+enum ScryptAfter {
+    Nothing,
+    /// Close the socket (reconnect tests).
+    Drop,
+    /// Raise the difficulty a millionfold with `set_difficulty` and no new
+    /// job, as hh-stratum's vardiff does; the new target applies at once.
+    Raise,
+}
+
 /// Scrypt V1 mock: subscribe/authorize/set_difficulty/notify, checks every
-/// submit with the CPU reference. `drop_after_first` closes the socket after
-/// the first accepted share of each connection.
-fn spawn_scrypt_pool(diff: f64, drop_after_first: bool) -> (SocketAddr, Submits) {
+/// submit with the CPU reference against the current difficulty. `late`
+/// counts submits arriving more than 200 ms after a difficulty raise.
+fn spawn_scrypt_pool(diff: f64, after: ScryptAfter) -> (SocketAddr, Submits, Arc<Mutex<usize>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let submits: Submits = Arc::default();
-    let seen = submits.clone();
+    let late: Arc<Mutex<usize>> = Arc::default();
+    let (seen, late2) = (submits.clone(), late.clone());
     std::thread::spawn(move || {
         for (conn, s) in l.incoming().enumerate() {
             let Ok(s) = s else { continue };
-            let seen = seen.clone();
-            std::thread::spawn(move || serve_scrypt(s, conn, diff, drop_after_first, &seen));
+            let (seen, late) = (seen.clone(), late2.clone());
+            std::thread::spawn(move || serve_scrypt(s, conn, diff, after, &seen, &late));
         }
     });
-    (addr, submits)
+    (addr, submits, late)
 }
 
 fn send(w: &mut TcpStream, v: &Value) {
     let _ = w.write_all(format!("{v}\n").as_bytes());
 }
 
-fn serve_scrypt(s: TcpStream, conn: usize, diff: f64, drop_after_first: bool, seen: &Submits) {
+fn serve_scrypt(
+    s: TcpStream,
+    conn: usize,
+    diff: f64,
+    after: ScryptAfter,
+    seen: &Submits,
+    late: &Mutex<usize>,
+) {
     let mut w = s.try_clone().unwrap();
     let job_id = format!("c{conn}");
     let job = Job::from_notify(&scrypt_notify(&job_id)).unwrap();
-    let target = share_target(diff);
+    let mut target = share_target(diff);
+    let mut raised_at: Option<Instant> = None;
     for line in BufReader::new(s).lines() {
         let Ok(line) = line else { return };
         let m: Value = serde_json::from_str(&line).unwrap();
@@ -82,6 +102,9 @@ fn serve_scrypt(s: TcpStream, conn: usize, diff: f64, drop_after_first: bool, se
             }
             "mining.submit" => {
                 let p = &m["params"];
+                if raised_at.is_some_and(|t| t.elapsed() > Duration::from_millis(200)) {
+                    *late.lock().unwrap() += 1;
+                }
                 let ok = p[1] == job_id.as_str() && {
                     let en2 = hashhard_miner::hex::unhex(p[2].as_str().unwrap()).unwrap();
                     let ntime = u32::from_str_radix(p[3].as_str().unwrap(), 16).unwrap();
@@ -98,8 +121,16 @@ fn serve_scrypt(s: TcpStream, conn: usize, diff: f64, drop_after_first: bool, se
                     &mut w,
                     &json!({"id": id, "result": ok, "error": if ok { Value::Null } else { json!([23, "bad share", null]) }}),
                 );
-                if ok && drop_after_first {
+                if ok && after == ScryptAfter::Drop {
                     return;
+                }
+                if ok && after == ScryptAfter::Raise && raised_at.is_none() {
+                    target = share_target(diff * 1e6);
+                    raised_at = Some(Instant::now());
+                    send(
+                        &mut w,
+                        &json!({"id": null, "method": "mining.set_difficulty", "params": [diff * 1e6]}),
+                    );
                 }
             }
             _ => send(
@@ -125,6 +156,8 @@ fn mine_scrypt(
         user: "LTCaddr.rig".into(),
         pass: "d=0.001".into(),
         algo: Algo::Scrypt,
+        // Short, so the silent-pool test fails over within seconds.
+        silence: Duration::from_secs(5),
     };
     let (r2, s2) = (report.clone(), stop.clone());
     let client = std::thread::spawn(move || {
@@ -142,7 +175,7 @@ fn mine_scrypt(
 
 #[test]
 fn scrypt_mines_mock_pool() {
-    let (addr, submits) = spawn_scrypt_pool(0.001, false);
+    let (addr, submits, _) = spawn_scrypt_pool(0.001, ScryptAfter::Nothing);
     let report = mine_scrypt(vec![addr.to_string()], &submits, |s| s.iter().any(|x| x.2));
     let s = submits.lock().unwrap();
     assert!(s.iter().any(|x| x.2), "no accepted share: {s:?}");
@@ -153,7 +186,7 @@ fn scrypt_mines_mock_pool() {
 
 #[test]
 fn scrypt_reconnects_after_pool_drop() {
-    let (addr, submits) = spawn_scrypt_pool(0.001, true);
+    let (addr, submits, _) = spawn_scrypt_pool(0.001, ScryptAfter::Drop);
     mine_scrypt(vec![addr.to_string()], &submits, |s| {
         s.iter().any(|x| x.0 >= 1 && x.2)
     });
@@ -175,11 +208,58 @@ fn scrypt_fails_over_to_second_pool() {
         .unwrap()
         .local_addr()
         .unwrap(); // closed on drop
-    let (addr, submits) = spawn_scrypt_pool(0.001, false);
+    let (addr, submits, _) = spawn_scrypt_pool(0.001, ScryptAfter::Nothing);
     mine_scrypt(vec![dead.to_string(), addr.to_string()], &submits, |s| {
         s.iter().any(|x| x.2)
     });
     assert!(submits.lock().unwrap().iter().any(|x| x.2));
+}
+
+/// A pool that accepts the connection and then says nothing (hung process,
+/// half-open TCP) must not hold the miner: it fails over to the next pool.
+#[test]
+fn scrypt_fails_over_from_a_silent_pool() {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let held: Vec<TcpStream> = silent.incoming().map_while(Result::ok).collect();
+        drop(held);
+    });
+    let (addr, submits, _) = spawn_scrypt_pool(0.001, ScryptAfter::Nothing);
+    mine_scrypt(
+        vec![silent_addr.to_string(), addr.to_string()],
+        &submits,
+        |s| s.iter().any(|x| x.2),
+    );
+    assert!(
+        submits.lock().unwrap().iter().any(|x| x.2),
+        "never left the silent pool"
+    );
+}
+
+/// hh-stratum's Scrypt vardiff raises the difficulty with `set_difficulty`
+/// alone and judges the next submit by it, so hits found at the old target
+/// must not be sent once the raise has arrived.
+#[test]
+fn scrypt_drops_hits_below_a_raised_difficulty() {
+    let (addr, submits, late) = spawn_scrypt_pool(0.001, ScryptAfter::Raise);
+    let first: Mutex<Option<Instant>> = Mutex::new(None);
+    mine_scrypt(vec![addr.to_string()], &submits, |s| {
+        let mut f = first.lock().unwrap();
+        if f.is_none() && s.iter().any(|x| x.2) {
+            *f = Some(Instant::now());
+        }
+        f.is_some_and(|t| t.elapsed() > Duration::from_secs(3))
+    });
+    assert!(
+        submits.lock().unwrap().iter().any(|x| x.2),
+        "no first share"
+    );
+    assert_eq!(
+        *late.lock().unwrap(),
+        0,
+        "shares below the raised difficulty were sent"
+    );
 }
 
 // ---- merged V1 (LuckyHash) --------------------------------------------------
@@ -206,6 +286,17 @@ enum After {
     /// does when a child block lands at the same parent height, and accept
     /// only the newest id from then on.
     Rotate,
+    /// Re-send the same job id with a far harder share target
+    /// (`clean=false`), as hh-stratum's merged vardiff does; the new target
+    /// applies at once.
+    Retarget,
+}
+
+/// ~1 in 2^40 digests meet this: never, in a test.
+fn hard_target() -> [u8; 32] {
+    let mut t = [0xff; 32];
+    t[..5].fill(0);
+    t
 }
 
 /// Merged V1 mock, as hh-stratum's merged_server speaks it: 7-param notify,
@@ -233,6 +324,7 @@ fn serve_merged(s: TcpStream, conn: usize, after: After, seen: &Submits, late: &
     let mut job_id = format!("m{conn}");
     let mut rotated_at: Option<Instant> = None;
     let mut rotations = 0;
+    let mut target = easy_target();
     let hex = |b: &[u8]| hashhard_miner::hex::hex(b);
     let pre = preimage(KAT1_FIELDS).unwrap();
     for line in BufReader::new(s).lines() {
@@ -255,7 +347,7 @@ fn serve_merged(s: TcpStream, conn: usize, after: After, seen: &Submits, late: &
             "mining.submit" => {
                 let p = &m["params"];
                 let nonce_hex = p[2].as_str().unwrap_or("");
-                if p[1] != job_id.as_str()
+                if (p[1] != job_id.as_str() || after == After::Retarget)
                     && rotated_at.is_some_and(|t| t.elapsed() > Duration::from_millis(200))
                 {
                     *late.lock().unwrap() += 1;
@@ -263,7 +355,7 @@ fn serve_merged(s: TcpStream, conn: usize, after: After, seen: &Submits, late: &
                 let ok = p[1] == job_id.as_str()
                     && nonce_hex.len() == 16
                     && u64::from_str_radix(nonce_hex, 16)
-                        .is_ok_and(|n| reference(&pre, 827, n) <= easy_target());
+                        .is_ok_and(|n| reference(&pre, 827, n) <= target);
                 seen.lock()
                     .unwrap()
                     .push((conn, p[1].as_str().unwrap_or("").to_string(), ok));
@@ -277,6 +369,15 @@ fn serve_merged(s: TcpStream, conn: usize, after: After, seen: &Submits, late: &
                 send(&mut w, &resp);
                 if ok && after == After::Drop {
                     return;
+                }
+                if ok && after == After::Retarget && rotated_at.is_none() {
+                    target = hard_target();
+                    rotated_at = Some(Instant::now());
+                    send(
+                        &mut w,
+                        &json!({"id": null, "method": "mining.notify", "params": [
+                        job_id, KAT1_FIELDS, 827, hex(&target), hex(&[0u8; 32]), hex(&[0u8; 32]), false]}),
+                    );
                 }
                 if ok && after == After::Rotate {
                     rotations += 1;
@@ -311,6 +412,8 @@ fn mine_lucky(
         user: "LKYLaddr.TRLaddr.rig".into(),
         pass: String::new(),
         algo: Algo::Luckyhash,
+        // CPU LuckyHash shares can be seconds apart under test load.
+        silence: Duration::from_secs(30),
     };
     let (r2, s2) = (report.clone(), stop.clone());
     let client = std::thread::spawn(move || {
@@ -370,5 +473,29 @@ fn luckyhash_drops_superseded_jobs_even_when_not_clean() {
     assert_eq!(
         late, 0,
         "submits for superseded jobs long after the rotation"
+    );
+}
+
+/// hh-stratum's merged vardiff re-sends the same job id with the new share
+/// target; hits found at the old target must not be sent after that.
+#[test]
+fn luckyhash_drops_hits_below_a_retargeted_job() {
+    let (addr, submits, late) = spawn_merged_pool(After::Retarget);
+    let first: Mutex<Option<Instant>> = Mutex::new(None);
+    mine_lucky(vec![addr.to_string()], &submits, |s| {
+        let mut f = first.lock().unwrap();
+        if f.is_none() && s.iter().any(|x| x.2) {
+            *f = Some(Instant::now());
+        }
+        f.is_some_and(|t| t.elapsed() > Duration::from_secs(3))
+    });
+    assert!(
+        submits.lock().unwrap().iter().any(|x| x.2),
+        "no first share"
+    );
+    assert_eq!(
+        *late.lock().unwrap(),
+        0,
+        "shares below the new target were sent"
     );
 }

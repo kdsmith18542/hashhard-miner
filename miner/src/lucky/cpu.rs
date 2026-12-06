@@ -11,6 +11,8 @@ use std::time::Instant;
 pub struct LuckyCpu {
     threads: usize,
     rate: f64,
+    /// Nonces in the last measured scan; caps how fast `chunk` may grow.
+    measured: u64,
 }
 
 impl LuckyCpu {
@@ -19,31 +21,48 @@ impl LuckyCpu {
         Self {
             threads: threads.max(1),
             rate: 0.0,
+            measured: 0,
         }
     }
 }
 
 /// Every hit in `[start, end)`: `search` returns whichever thread's hit lands
 /// first, so both sides of each hit are searched again.
+#[cfg(test)]
 pub(crate) fn all_hits(
-    mut find: impl FnMut(u64, u64) -> Result<Option<u64>, String>,
+    find: impl FnMut(u64, u64) -> Result<Option<u64>, String>,
     start: u64,
     end: u64,
     stop: &AtomicBool,
 ) -> Result<Vec<u64>, String> {
-    let (mut todo, mut hits) = (vec![(start, end)], Vec::new());
+    all_hits_counted(find, start, end, stop).map(|(hits, _)| hits)
+}
+
+/// [`all_hits`], plus how many nonces were certainly searched: every
+/// sub-range that came back empty, and each hit. That is a lower bound on the
+/// work done, so a scan cut short by `stop` never over-reports its rate.
+pub(crate) fn all_hits_counted(
+    mut find: impl FnMut(u64, u64) -> Result<Option<u64>, String>,
+    start: u64,
+    end: u64,
+    stop: &AtomicBool,
+) -> Result<(Vec<u64>, u64), String> {
+    let (mut todo, mut hits, mut covered) = (vec![(start, end)], Vec::new(), 0u64);
     while let Some((a, b)) = todo.pop() {
         if a >= b || stop.load(Ordering::Relaxed) {
             continue;
         }
         if let Some(n) = find(a, b - a)? {
             hits.push(n);
+            covered += 1;
             todo.push((a, n));
             todo.push((n + 1, b));
+        } else {
+            covered += b - a;
         }
     }
     hits.sort_unstable();
-    Ok(hits)
+    Ok((hits, covered))
 }
 
 impl Backend for LuckyCpu {
@@ -58,7 +77,7 @@ impl Backend for LuckyCpu {
         let end = w.start.saturating_add(w.count);
         let policy = MiningPolicy::unguarded();
         let t0 = Instant::now();
-        let nonces = all_hits(
+        let (nonces, covered) = all_hits_counted(
             |a, n| {
                 Ok(lm_miner::search_with_policy(
                     preimage,
@@ -75,9 +94,12 @@ impl Backend for LuckyCpu {
             end,
             stop,
         )?;
+        // Only nonces certainly searched count: a scan cut short by a new
+        // job (stop) must not inflate the rate, which sizes the next chunk.
         let secs = t0.elapsed().as_secs_f64();
-        if secs > 0.0 {
-            self.rate = (end - w.start) as f64 / secs;
+        if secs > 0.0 && covered > 0 {
+            self.rate = covered as f64 / secs;
+            self.measured = covered;
         }
         Ok(nonces
             .into_iter()
@@ -99,10 +121,14 @@ impl Backend for LuckyCpu {
     }
 
     fn chunk(&self) -> u64 {
+        let base = 16 * self.threads as u64;
         if self.rate > 0.0 {
-            (self.rate as u64).max(4 * self.threads as u64)
+            // About one second of work, growing at most 4x per measured scan.
+            (self.rate as u64)
+                .min(self.measured.saturating_mul(4).max(base))
+                .max(4 * self.threads as u64)
         } else {
-            16 * self.threads as u64
+            base
         }
     }
 }
@@ -152,6 +178,40 @@ mod tests {
         assert!(all_hits(find, 0, 20, &AtomicBool::new(true))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn all_hits_counts_only_the_nonces_it_searched() {
+        let hits = [3u64, 7, 9];
+        let find = |a: u64, n: u64| Ok(hits.iter().copied().find(|h| *h >= a && *h < a + n));
+        let (found, covered) = all_hits_counted(find, 0, 20, &AtomicBool::new(false)).unwrap();
+        assert_eq!((found, covered), (vec![3, 7, 9], 20));
+        let (found, covered) = all_hits_counted(find, 0, 20, &AtomicBool::new(true)).unwrap();
+        assert_eq!((found, covered), (vec![], 0));
+    }
+
+    /// A scan cut short by `stop` must not credit the device with the whole
+    /// unit: that inflated the rate ~10^6x and sized the next chunk at days.
+    #[test]
+    fn stopped_scan_leaves_rate_and_chunk_unchanged() {
+        let mut b = LuckyCpu::new(2);
+        let mut w = WorkUnit {
+            job_id: "m".into(),
+            data: Work::Lucky {
+                preimage: preimage(KAT1_FIELDS).unwrap(),
+                height: KAT1_HEIGHT,
+            },
+            target: kat1_target(),
+            start: KAT1_NONCE - 20,
+            count: 40,
+            generation: 4,
+            extra: 0,
+        };
+        b.scan(&w, &AtomicBool::new(false)).unwrap();
+        let (rate, chunk) = (b.hashrate(), b.chunk());
+        w.count = 1 << 40;
+        assert!(b.scan(&w, &AtomicBool::new(true)).unwrap().is_empty());
+        assert_eq!((b.hashrate(), b.chunk()), (rate, chunk));
     }
 
     #[test]
