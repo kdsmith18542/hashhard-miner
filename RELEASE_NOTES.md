@@ -3,6 +3,13 @@
 CPU and GPU miner for the [HashHard](https://hashhard.cc) pools. GPL-3.0-only;
 source: https://github.com/kdsmith18542/hashhard-miner. No dev fee, no telemetry.
 
+## Changes in v0.1.1
+
+- **Failback:** with more than one `--pool`, the miner on a backup pool tries
+  the first pool again every 10 minutes and stays once it answers.
+- **Temperature:** the 30-second status line and `--json` status show each
+  device's last temperature reading.
+
 ## Downloads
 
 | File | Contents |
