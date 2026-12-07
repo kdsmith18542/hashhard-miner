@@ -31,7 +31,14 @@ pub struct PoolConfig {
     /// pool or a half-open connection never errors on its own). Login gets
     /// at most [`LOGIN_TIMEOUT`].
     pub silence: Duration,
+    /// While mining on a pool other than the first, leave it after this
+    /// long to try the first one again (it is the operator's choice; a
+    /// failover is meant to be temporary).
+    pub failback: Duration,
 }
+
+/// Default [`PoolConfig::failback`].
+pub const DEFAULT_FAILBACK: Duration = Duration::from_secs(600);
 
 /// Default [`PoolConfig::silence`]: longer than nearly every gap between
 /// Litecoin blocks, after which a pool sends a new job.
@@ -53,6 +60,15 @@ pub(crate) struct SessionCtx<'a> {
     pub stop: &'a AtomicBool,
     /// Job generation, increasing across sessions so stale hits never match.
     pub generation: &'a mut u64,
+    /// End the session at this time (failback to the first pool).
+    pub leave_at: Option<Instant>,
+}
+
+impl SessionCtx<'_> {
+    /// Stop requested, or time to fail back.
+    pub(crate) fn should_leave(&self) -> bool {
+        self.stop.load(Ordering::SeqCst) || self.leave_at.is_some_and(|t| Instant::now() >= t)
+    }
 }
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -70,11 +86,13 @@ pub fn run_pools(
     let mut backoff = Duration::from_secs(1);
     let mut idx = 0usize;
     let mut round_productive = false;
+    let mut leave_at: Option<Instant> = None;
     while !stop.load(Ordering::SeqCst) && !cfg.pools.is_empty() {
         let pool = &cfg.pools[idx];
         match connect(pool) {
             Ok(stream) => {
                 report.info(&format!("connected to {pool}"));
+                leave_at = (idx != 0).then(|| Instant::now() + cfg.failback);
                 let mut ctx = SessionCtx {
                     cfg,
                     rig,
@@ -82,6 +100,7 @@ pub fn run_pools(
                     report,
                     stop,
                     generation: &mut generation,
+                    leave_at,
                 };
                 let r = match cfg.algo {
                     Algo::Scrypt => scrypt_v1::session(stream, &mut ctx),
@@ -97,6 +116,12 @@ pub fn run_pools(
         }
         if stop.load(Ordering::SeqCst) {
             break;
+        }
+        if leave_at.take().is_some_and(|t| Instant::now() >= t) {
+            report.info(&format!("trying the first pool {} again", cfg.pools[0]));
+            idx = 0;
+            backoff = Duration::from_secs(1);
+            continue;
         }
         idx = (idx + 1) % cfg.pools.len();
         if idx == 0 {

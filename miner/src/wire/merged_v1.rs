@@ -15,7 +15,6 @@ use crate::scrypt::meets;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn target(v: &Value, what: &str) -> Result<[u8; 32], String> {
@@ -37,7 +36,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
     let mut pending: HashSet<u64> = HashSet::new();
     let mut got_job = false;
     loop {
-        if ctx.stop.load(Ordering::SeqCst) {
+        if ctx.should_leave() {
             return Ok(got_job);
         }
         while let Ok(h) = ctx.rx.try_recv() {

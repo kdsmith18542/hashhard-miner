@@ -11,7 +11,6 @@ use crate::scrypt::{meets, share_target, Job};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -93,7 +92,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
     let mut pending: HashSet<u64> = HashSet::new();
     let mut got_job = false;
     loop {
-        if ctx.stop.load(Ordering::SeqCst) {
+        if ctx.should_leave() {
             return Ok(got_job);
         }
         while let Ok(h) = ctx.rx.try_recv() {

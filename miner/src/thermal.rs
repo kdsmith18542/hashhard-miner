@@ -86,6 +86,10 @@ impl Backend for Guarded {
         self.inner.name()
     }
 
+    fn temp(&self) -> Option<i32> {
+        self.last
+    }
+
     fn scan(&mut self, w: &WorkUnit, stop: &AtomicBool) -> Result<Vec<Candidate>, String> {
         // Reading spawns nvidia-smi or walks hwmon: once per poll is plenty.
         let fresh = self.read_at.is_some_and(|t| t.elapsed() < self.poll);

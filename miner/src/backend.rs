@@ -51,6 +51,10 @@ pub trait Backend: Send {
     fn chunk(&self) -> u64 {
         CHUNK
     }
+    /// Last temperature reading in °C, when the device is watched.
+    fn temp(&self) -> Option<i32> {
+        None
+    }
 }
 
 /// Builds the Scrypt header for one extranonce2 (the wire layer owns en1,
@@ -95,6 +99,7 @@ struct Shared {
     shutdown: AtomicBool,
     stops: Vec<Arc<AtomicBool>>,
     rates: Mutex<Vec<(String, f64)>>,
+    temps: Mutex<Vec<Option<i32>>>,
 }
 
 /// Every device mining the current job on disjoint nonce space.
@@ -114,6 +119,7 @@ impl Rig {
             shutdown: AtomicBool::new(false),
             stops: (0..n).map(|_| Arc::new(AtomicBool::new(false))).collect(),
             rates: Mutex::new(backends.iter().map(|b| (b.name(), 0.0)).collect()),
+            temps: Mutex::new(vec![None; backends.len()]),
         });
         let workers = backends
             .into_iter()
@@ -144,6 +150,12 @@ impl Rig {
     #[must_use]
     pub fn hashrates(&self) -> Vec<(String, f64)> {
         self.shared.rates.lock().expect("rates lock").clone()
+    }
+
+    /// Each device's last temperature, in the order of [`Self::hashrates`].
+    #[must_use]
+    pub fn temps(&self) -> Vec<Option<i32>> {
+        self.shared.temps.lock().expect("temps lock").clone()
     }
 
     /// Stop every device and wait for the workers.
@@ -258,6 +270,7 @@ fn worker(i: u64, n: u64, mut b: Box<dyn Backend>, sh: &Shared, tx: &Sender<Cand
             }
         }
         sh.rates.lock().expect("rates lock")[i as usize].1 = b.hashrate();
+        sh.temps.lock().expect("temps lock")[i as usize] = b.temp();
     }
 }
 
@@ -446,6 +459,36 @@ mod rig_tests {
         assert!(units.len() >= 3);
         assert!(units.iter().all(|u| u.count == 1000));
         assert_eq!(units[1].start, units[0].start + 1000, "consecutive chunks");
+    }
+
+    #[test]
+    fn the_rig_reports_each_devices_temperature() {
+        // The 30 s status line shows a device's last temperature reading.
+        struct Warm;
+        impl Backend for Warm {
+            fn name(&self) -> String {
+                "warm".into()
+            }
+            fn scan(&mut self, _w: &WorkUnit, _s: &AtomicBool) -> Result<Vec<Candidate>, String> {
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(vec![])
+            }
+            fn hashrate(&self) -> f64 {
+                1.0
+            }
+            fn temp(&self) -> Option<i32> {
+                Some(66)
+            }
+        }
+        let (mut backends, _) = fakes(1);
+        backends.push(Box::new(Warm));
+        let (tx, _rx) = channel();
+        let rig = Rig::start(backends, tx);
+        rig.set_work(lucky(1, true));
+        std::thread::sleep(Duration::from_millis(250));
+        let temps = rig.temps();
+        rig.stop();
+        assert_eq!(temps, vec![None, Some(66)]);
     }
 
     #[test]

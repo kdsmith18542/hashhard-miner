@@ -144,12 +144,14 @@ pub fn mine(a: &Args) -> Result<(), String> {
                     continue;
                 }
                 last = Instant::now();
-                for (name, rate) in rig.hashrates() {
+                let temps = rig.temps();
+                for (i, (name, rate)) in rig.hashrates().into_iter().enumerate() {
                     let (acc, rej) = (report.accepted(), report.rejected());
+                    let temp = temps.get(i).copied().flatten();
                     if report.json() {
-                        println!("{}", status_json(&name, rate, acc, rej, None));
+                        println!("{}", status_json(&name, rate, acc, rej, temp));
                     } else {
-                        println!("{}", status_line(&name, rate, acc, rej, None));
+                        println!("{}", status_line(&name, rate, acc, rej, temp));
                     }
                 }
             }
@@ -161,6 +163,7 @@ pub fn mine(a: &Args) -> Result<(), String> {
         pass: a.pass.clone(),
         algo,
         silence: crate::wire::DEFAULT_SILENCE,
+        failback: crate::wire::DEFAULT_FAILBACK,
     };
     run_pools(&cfg, &rig, &rx, &report, &stop);
     let _ = ticker.join();

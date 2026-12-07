@@ -28,8 +28,8 @@ miner talks only to the pools you name.
   allowed), `--threads N`, `--device N` (see `--list-devices`).
 - **Failover:** repeat `--pool`; pools are tried in order and reconnects back off
   from 1 s to 60 s. A pool that stops talking (30 s at login, 10 min while
-  mining) counts as down. The miner stays on a backup pool until that one
-  drops; it does not switch back to the first pool on its own.
+  mining) counts as down. On a backup pool the miner tries the first pool
+  again every 10 minutes and stays there once it answers.
 - **Safety:** `--max-temp C` pauses a device above C °C and resumes at C−5.
   It reads the first GPU's temperature only, so it is refused with more than
   one GPU selected: run one miner per card (`--device N`).

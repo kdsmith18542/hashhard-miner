@@ -48,7 +48,11 @@ enum ScryptAfter {
 /// submit with the CPU reference against the current difficulty. `late`
 /// counts submits arriving more than 200 ms after a difficulty raise.
 fn spawn_scrypt_pool(diff: f64, after: ScryptAfter) -> (SocketAddr, Submits, Arc<Mutex<usize>>) {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    spawn_scrypt_pool_on("127.0.0.1:0", diff, after)
+}
+
+fn spawn_scrypt_pool_on(bind: &str, diff: f64, after: ScryptAfter) -> (SocketAddr, Submits, Arc<Mutex<usize>>) {
+    let l = TcpListener::bind(bind).unwrap();
     let addr = l.local_addr().unwrap();
     let submits: Submits = Arc::default();
     let late: Arc<Mutex<usize>> = Arc::default();
@@ -158,6 +162,8 @@ fn mine_scrypt(
         algo: Algo::Scrypt,
         // Short, so the silent-pool test fails over within seconds.
         silence: Duration::from_secs(5),
+        // Short, so the failback test returns within seconds.
+        failback: Duration::from_secs(2),
     };
     let (r2, s2) = (report.clone(), stop.clone());
     let client = std::thread::spawn(move || {
@@ -213,6 +219,39 @@ fn scrypt_fails_over_to_second_pool() {
         s.iter().any(|x| x.2)
     });
     assert!(submits.lock().unwrap().iter().any(|x| x.2));
+}
+
+/// The first pool is the operator's choice: after failing over, the miner
+/// tries it again and returns once it is back.
+#[test]
+fn scrypt_fails_back_to_the_first_pool_when_it_returns() {
+    let primary = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed on drop
+    let (backup, backup_submits, _) = spawn_scrypt_pool(0.001, ScryptAfter::Nothing);
+    let primary_submits: Submits = Arc::default();
+    let p2 = primary_submits.clone();
+    let b2 = backup_submits.clone();
+    // Bring the primary up once the miner is earning on the backup.
+    std::thread::spawn(move || {
+        let t = Instant::now();
+        while !b2.lock().unwrap().iter().any(|x| x.2) && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (_, s, _) = spawn_scrypt_pool_on(&primary.to_string(), 0.001, ScryptAfter::Nothing);
+        loop {
+            let got: Vec<_> = s.lock().unwrap().clone();
+            if !got.is_empty() {
+                p2.lock().unwrap().extend(got);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let ps = primary_submits.clone();
+    mine_scrypt(vec![primary.to_string(), backup.to_string()], &backup_submits, move |_| {
+        ps.lock().unwrap().iter().any(|x| x.2)
+    });
+    assert!(backup_submits.lock().unwrap().iter().any(|x| x.2), "never mined on the backup");
+    assert!(primary_submits.lock().unwrap().iter().any(|x| x.2), "never returned to the first pool");
 }
 
 /// A pool that accepts the connection and then says nothing (hung process,
@@ -414,6 +453,7 @@ fn mine_lucky(
         algo: Algo::Luckyhash,
         // CPU LuckyHash shares can be seconds apart under test load.
         silence: Duration::from_secs(30),
+        failback: hashhard_miner::wire::DEFAULT_FAILBACK,
     };
     let (r2, s2) = (report.clone(), stop.clone());
     let client = std::thread::spawn(move || {
