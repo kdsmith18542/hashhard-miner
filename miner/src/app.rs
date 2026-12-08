@@ -36,6 +36,12 @@ fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
+/// CPU thread count the default CPU fallback would use (for `device` rows).
+#[must_use]
+pub fn cpu_threads() -> usize {
+    cores()
+}
+
 /// One backend per selected device, wrapped by the thermal guard when asked.
 /// `--max-temp` can read only the first GPU's temperature (lm-miner's reader
 /// at the pinned rev), so with several GPUs it would guard every card on
@@ -228,9 +234,17 @@ pub fn bench(a: &Args, secs: u64) -> Result<Vec<(String, f64)>, String> {
     Ok(out)
 }
 
+/// One device's known-answer result, for both text and `kat` events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KatResult {
+    pub device: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
 /// Known answers on every selected device: each must find exactly the
-/// known nonce of a real block near it. Returns one line per device.
-pub fn kat(a: &Args) -> Result<Vec<String>, String> {
+/// known nonce of a real block near it. Returns one result per device.
+pub fn kat(a: &Args) -> Result<Vec<KatResult>, String> {
     let algo = a.algo.ok_or("--algo is required")?;
     let (data, target, nonce) = match algo {
         Algo::Scrypt => {
@@ -253,8 +267,9 @@ pub fn kat(a: &Args) -> Result<Vec<String>, String> {
         ),
     };
     let never = AtomicBool::new(false);
-    let mut lines = Vec::new();
+    let mut out = Vec::new();
     for mut b in build_backends(a, algo)? {
+        let device = b.name();
         let w = WorkUnit {
             job_id: "kat".into(),
             data: data.clone(),
@@ -265,15 +280,21 @@ pub fn kat(a: &Args) -> Result<Vec<String>, String> {
             extra: 0,
         };
         let found: Vec<u64> = b.scan(&w, &never)?.into_iter().map(|c| c.nonce).collect();
-        if found != vec![nonce] {
-            return Err(format!(
-                "{}: known-answer test FAILED: found {found:?}, want [{nonce}]",
-                b.name()
-            ));
-        }
-        lines.push(format!("{}: known-answer test passed", b.name()));
+        let (passed, detail) = if found == vec![nonce] {
+            (true, "known-answer test passed".to_string())
+        } else {
+            (
+                false,
+                format!("known-answer test FAILED: found {found:?}, want [{nonce}]"),
+            )
+        };
+        out.push(KatResult {
+            device,
+            passed,
+            detail,
+        });
     }
-    Ok(lines)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -300,14 +321,13 @@ mod tests {
 
     #[test]
     fn kat_passes_on_cpu_for_both_algorithms() {
-        assert_eq!(
-            kat(&cpu(Algo::Scrypt)).unwrap(),
-            vec!["cpu x2: known-answer test passed"]
-        );
-        assert_eq!(
-            kat(&cpu(Algo::Luckyhash)).unwrap(),
-            vec!["cpu x2: known-answer test passed"]
-        );
+        for algo in [Algo::Scrypt, Algo::Luckyhash] {
+            let rows = kat(&cpu(algo)).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].device, "cpu x2");
+            assert!(rows[0].passed);
+            assert_eq!(rows[0].detail, "known-answer test passed");
+        }
     }
 
     #[test]

@@ -3,6 +3,16 @@
 CPU and GPU miner for the [HashHard](https://hashhard.cc) pools. GPL-3.0-only;
 source: https://github.com/kdsmith18542/hashhard-miner. No dev fee, no telemetry.
 
+## Changes in v0.1.2
+
+- **JSON v1 desktop contract:** `--json` now emits structured `job`,
+  `device`, `kat`, `bench` and `autotune` events in addition to `status`,
+  `share`, `info` and `error`. The frozen schema is
+  [docs/miner-json-v1.md](docs/miner-json-v1.md); unknown events/fields are
+  ignored, so the desktop app can never depend on console text.
+- **No change to mining:** the pool dialects, backends and plain-text
+  output remain the same.
+
 ## Changes in v0.1.1
 
 - **Failback:** with more than one `--pool`, the miner on a backup pool tries

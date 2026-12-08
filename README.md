@@ -36,7 +36,9 @@ miner talks only to the pools you name.
 - **Checks:** `--kat` makes every device find a known block's nonce; `--bench`
   measures hash rate; `--autotune` tunes the Scrypt GPU kernel.
 - **Output:** a status line per device every 30 s; `--json` prints one
-  `{"v":1,...}` object per line instead.
+  `{"v":1,...}` object per line instead. The frozen event schema (`job`,
+  `share`, `status`, `device`, `kat`, `bench`, `info`, `error`) is
+  [docs/miner-json-v1.md](docs/miner-json-v1.md).
 
 Two builds per OS: `hashhard-miner` (GPU + CPU; needs an OpenCL driver to start)
 and `hashhard-miner-cpu` (CPU only, starts anywhere). ASIC miners don't need this

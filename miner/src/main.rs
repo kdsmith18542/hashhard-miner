@@ -2,7 +2,7 @@
 
 use hashhard_miner::app;
 use hashhard_miner::cli::{parse_args, Command, USAGE};
-use hashhard_miner::report::status_line;
+use hashhard_miner::report::{bench_json, device_cpu_json, device_gpu_json, kat_json, status_line};
 use std::process::ExitCode;
 
 /// LuckyLode revision the LuckyHash backends are pinned to.
@@ -29,16 +29,30 @@ fn main() -> ExitCode {
             "hashhard-miner {} ({build} build, LuckyLode {LUCKYLODE_REV})",
             env!("CARGO_PKG_VERSION")
         ),
-        Command::ListDevices => {
+        Command::ListDevices(a) => {
             let gpus = app::gpus();
-            if gpus.is_empty() {
-                println!("no OpenCL GPUs ({build} build); the CPU is always available with --cpu");
-            }
-            for g in gpus {
-                println!(
-                    "--device {}   ({}:{})  {}",
-                    g.index, g.platform, g.device, g.name
-                );
+            if a.json {
+                for g in &gpus {
+                    println!(
+                        "{}",
+                        device_gpu_json(g.index, g.platform, g.device, &g.name)
+                    );
+                }
+                // The CPU fallback is always available; a consumer never
+                // has to scrape the human note to know that.
+                println!("{}", device_cpu_json(app::cpu_threads()));
+            } else {
+                if gpus.is_empty() {
+                    println!(
+                        "no OpenCL GPUs ({build} build); the CPU is always available with --cpu"
+                    );
+                }
+                for g in gpus {
+                    println!(
+                        "--device {}   ({}:{})  {}",
+                        g.index, g.platform, g.device, g.name
+                    );
+                }
             }
         }
         Command::Mine(a) => {
@@ -47,13 +61,32 @@ fn main() -> ExitCode {
             }
         }
         Command::Bench(a) => match app::bench(&a, 20) {
-            Ok(rows) => rows
-                .iter()
-                .for_each(|(n, r)| println!("{}", status_line(n, *r, 0, 0, None))),
+            Ok(rows) => {
+                for (name, rate) in rows {
+                    if a.json {
+                        println!("{}", bench_json(&name, rate));
+                    } else {
+                        println!("{}", status_line(&name, rate, 0, 0, None));
+                    }
+                }
+            }
             Err(e) => return fail(&e),
         },
         Command::Kat(a) => match app::kat(&a) {
-            Ok(lines) => lines.iter().for_each(|l| println!("{l}")),
+            Ok(results) => {
+                let mut all_passed = true;
+                for r in &results {
+                    if a.json {
+                        println!("{}", kat_json(&r.device, r.passed, &r.detail));
+                    } else {
+                        println!("{}: {}", r.device, r.detail);
+                    }
+                    all_passed &= r.passed;
+                }
+                if !all_passed {
+                    return ExitCode::from(2);
+                }
+            }
             Err(e) => return fail(&e),
         },
         Command::Autotune(a) => return autotune(&a),
@@ -66,10 +99,18 @@ fn autotune(a: &hashhard_miner::cli::Args) -> ExitCode {
     let device = a.devices.first().and_then(|d| d.parse().ok()).unwrap_or(0);
     match hashhard_miner::scrypt::gpu::ScryptGpuBackend::autotune(device) {
         Ok((threads, t)) => {
-            println!(
-                "best: --gpu-threads {threads} --lookup-gap {}",
-                t.lookup_gap
-            );
+            if a.json {
+                println!(
+                    "{}",
+                    serde_json::json!({"v": 1, "event": "autotune",
+                        "gpu_threads": threads, "lookup_gap": t.lookup_gap})
+                );
+            } else {
+                println!(
+                    "best: --gpu-threads {threads} --lookup-gap {}",
+                    t.lookup_gap
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => fail(&e),

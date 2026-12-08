@@ -167,8 +167,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                     },
                 });
                 got_job = true;
-                ctx.report
-                    .info(&format!("new job {id} (difficulty {diff})"));
+                ctx.report.job(&id, clean, None, Some(diff));
             }
             (Some(other), _) => ctx.report.info(&format!("ignoring {other}")),
             (None, Some(i)) if i == sub => {

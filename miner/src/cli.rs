@@ -42,7 +42,7 @@ pub enum Command {
     Bench(Args),
     Kat(Args),
     Autotune(Args),
-    ListDevices,
+    ListDevices(Args),
     Version,
     Help,
 }
@@ -120,7 +120,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, CliError> {
         return Ok(Command::Version);
     }
     if list {
-        return Ok(Command::ListDevices);
+        return Ok(Command::ListDevices(a));
     }
     if autotune {
         return Ok(Command::Autotune(a));
@@ -264,7 +264,7 @@ mod tests {
     fn utility_commands_parse() {
         assert!(matches!(
             parse_args(&argv("--list-devices")).unwrap(),
-            Command::ListDevices
+            Command::ListDevices(_)
         ));
         assert!(matches!(
             parse_args(&argv("--version")).unwrap(),

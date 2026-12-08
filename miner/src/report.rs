@@ -66,6 +66,21 @@ impl Reporter {
         }
     }
 
+    /// A new job (or a clean transition). `height` is the merged-lane
+    /// height; `difficulty` is the Scrypt share difficulty. Both are
+    /// optional because each wire dialect supplies only one.
+    pub fn job(&self, job_id: &str, clean: bool, height: Option<u64>, difficulty: Option<f64>) {
+        if self.json {
+            println!("{}", job_json(job_id, clean, height, difficulty));
+        } else if let Some(h) = height {
+            println!("new job {job_id} at height {h}");
+        } else if let Some(d) = difficulty {
+            println!("new job {job_id} (difficulty {d})");
+        } else {
+            println!("new job {job_id}");
+        }
+    }
+
     /// Informational line (connection, new job, ...).
     pub fn info(&self, msg: &str) {
         if self.json {
@@ -89,6 +104,54 @@ impl Reporter {
             eprintln!("error: {msg}");
         }
     }
+}
+
+/// The `job` event: job id, clean flag, and the lane-specific optional
+/// fields. Unknown fields are ignored by the app (schema v1).
+#[must_use]
+pub fn job_json(job_id: &str, clean: bool, height: Option<u64>, difficulty: Option<f64>) -> String {
+    serde_json::json!({
+        "v": 1, "event": "job", "job_id": job_id, "clean": clean,
+        "height": height, "difficulty": difficulty
+    })
+    .to_string()
+}
+
+/// One detected GPU row for `--list-devices --json`.
+#[must_use]
+pub fn device_gpu_json(index: usize, platform: usize, device: usize, name: &str) -> String {
+    serde_json::json!({
+        "v": 1, "event": "device", "kind": "gpu", "index": index,
+        "platform": platform, "device": device, "name": name
+    })
+    .to_string()
+}
+
+/// The always-available CPU fallback row.
+#[must_use]
+pub fn device_cpu_json(threads: usize) -> String {
+    serde_json::json!({
+        "v": 1, "event": "device", "kind": "cpu", "name": "cpu", "threads": threads
+    })
+    .to_string()
+}
+
+/// One known-answer result per selected device.
+#[must_use]
+pub fn kat_json(device: &str, passed: bool, detail: &str) -> String {
+    serde_json::json!({
+        "v": 1, "event": "kat", "device": device, "passed": passed, "detail": detail
+    })
+    .to_string()
+}
+
+/// One benchmark result per selected device.
+#[must_use]
+pub fn bench_json(device: &str, hashrate: f64) -> String {
+    serde_json::json!({
+        "v": 1, "event": "bench", "device": device, "hashrate": hashrate
+    })
+    .to_string()
 }
 
 /// One log line: `{"v":1,"event":level,"msg":msg}` in JSON mode, else
@@ -184,6 +247,48 @@ mod tests {
         );
         assert_eq!(log_line(false, "warning", "hot"), "warning: hot");
         assert_eq!(log_line(false, "info", "resuming"), "resuming");
+    }
+
+    #[test]
+    fn job_events_carry_the_transition_and_lane_field() {
+        let s: serde_json::Value =
+            serde_json::from_str(&job_json("j7", true, Some(831), None)).unwrap();
+        assert_eq!(
+            s,
+            serde_json::json!({"v": 1, "event": "job", "job_id": "j7", "clean": true,
+                "height": 831, "difficulty": null})
+        );
+        let d: serde_json::Value =
+            serde_json::from_str(&job_json("j8", false, None, Some(4096.0))).unwrap();
+        assert_eq!(d["job_id"], "j8");
+        assert_eq!(d["clean"], false);
+        assert_eq!(d["height"], serde_json::Value::Null);
+        assert_eq!(d["difficulty"], 4096.0);
+    }
+
+    #[test]
+    fn device_kat_and_bench_events_are_versioned_json() {
+        let gpu: serde_json::Value =
+            serde_json::from_str(&device_gpu_json(0, 1, 2, "GTX 1080")).unwrap();
+        assert_eq!(gpu["v"], 1);
+        assert_eq!(gpu["event"], "device");
+        assert_eq!(gpu["kind"], "gpu");
+        assert_eq!(
+            (gpu["platform"].as_u64(), gpu["device"].as_u64()),
+            (Some(1), Some(2))
+        );
+        let cpu: serde_json::Value = serde_json::from_str(&device_cpu_json(8)).unwrap();
+        assert_eq!(
+            (cpu["kind"].as_str(), cpu["threads"].as_u64()),
+            (Some("cpu"), Some(8))
+        );
+        let kat: serde_json::Value =
+            serde_json::from_str(&kat_json("cpu x2", true, "known-answer test passed")).unwrap();
+        assert_eq!(kat["event"], "kat");
+        assert_eq!(kat["passed"], true);
+        let bench: serde_json::Value = serde_json::from_str(&bench_json("cpu x2", 1234.5)).unwrap();
+        assert_eq!(bench["event"], "bench");
+        assert_eq!(bench["hashrate"], 1234.5);
     }
 
     #[test]

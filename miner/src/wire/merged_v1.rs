@@ -90,8 +90,7 @@ pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<boo
                     },
                 });
                 got_job = true;
-                ctx.report
-                    .info(&format!("new job {job_id} at height {height}"));
+                ctx.report.job(&job_id, clean, Some(height), None);
             }
             (Some(other), _) => ctx.report.info(&format!("ignoring {other}")),
             (None, Some(i)) if i == auth => {
