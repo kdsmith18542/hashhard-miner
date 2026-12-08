@@ -73,6 +73,12 @@ The Tauri package build script requires the staged sidecars; run
 `./app/build-sidecars.sh` once before `cargo test --manifest-path
 app/src-tauri/Cargo.toml` in a fresh checkout.
 
+The updater policy tests use a throwaway minisign key fixture:
+
+```sh
+cargo test -p hashhard-miner-app-core --test updater
+```
+
 ## Security boundary
 
 - No `shell`, `open`, `fs` or updater plugin is installed. Only

@@ -32,11 +32,39 @@ minisign/GPG key and the updater public key.
 
 The `.deb` depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`.
 
+## Update policy (implemented in app-core)
+
+`app/core/src/updater.rs` implements the signed-update policy without a
+network or GUI dependency:
+
+- manifest parsing (Tauri-style `version` + `platforms` map),
+- HTTPS-only manifest and artifact URLs (no embedded credentials),
+- semver comparison with same-version/downgrade refusal,
+- optional artifact SHA-256 check,
+- minisign verification of the artifact with the app's pinned public key,
+- an explicit offline error that leaves the current version untouched.
+
+`app/core/tests/updater.rs` signs a fixture artifact with a throwaway
+minisign test key. Only the public key and one signature are committed; the
+secret key is not in the repository. The test proves a valid newer update,
+tamper refusal, wrong-hash refusal, HTTP refusal, missing-platform refusal,
+same-version/downgrade refusal, and offline behaviour.
+
+The actual Tauri updater plugin/installer is **not** wired yet. A future
+signed update channel must use the operator's public key and an HTTPS
+manifest endpoint; do not publish one before that ticket is complete.
+
+## CI
+
+`.github/workflows/app.yml` builds both sidecars, runs the app/core and
+app tests plus clippy, builds the `.deb` and `.AppImage`, writes the
+unsigned `SHA256SUMS`/`release.json`, and uploads `app/dist/`. Signing is
+deliberately an offline operator step; the workflow does not receive the
+minisign secret key.
+
 ## Still operator-gated
 
 - The minisign/GPG secret key and an offline signing environment.
-- The Tauri updater public key, HTTPS manifest URL, downgrade policy and
-  signature verification. The updater is **not** wired yet; do not publish
-  an update channel before T3's updater ticket is complete.
+- The Tauri updater public key, HTTPS manifest URL, and installer wiring.
 - Install / upgrade / uninstall tests on Ubuntu 22.04 and 24.04.
 - A clean-VM launch test with no Rust/Node toolchain and no admin prompt.

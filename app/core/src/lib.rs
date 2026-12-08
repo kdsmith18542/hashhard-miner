@@ -6,6 +6,11 @@
 
 pub mod profile;
 pub mod supervisor;
+pub mod updater;
 
 pub use profile::{Profile, ProfileStore, ProfilesFile};
 pub use supervisor::{sha256_file, verify_sidecar, SidecarEvent, Supervisor};
+pub use updater::{
+    check_update, parse_manifest, verify_artifact, verify_artifact_file, ManifestFetcher,
+    UpdateCandidate, UpdateError, UpdateManifest, LINUX_X86_64,
+};

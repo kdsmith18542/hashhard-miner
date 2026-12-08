@@ -299,6 +299,9 @@ mod tests {
         let p = dir.join("fake-sidecar.sh");
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Avoid a rare ETXTBSY race between closing the just-written test
+        // script and exec'ing it.
+        std::thread::sleep(Duration::from_millis(10));
         p
     }
 
