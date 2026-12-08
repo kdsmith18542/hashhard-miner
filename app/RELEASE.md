@@ -22,6 +22,37 @@ sha256sum -c app/dist/SHA256SUMS
 The script never generates or stores a key. The operator owns the offline
 minisign/GPG key and the updater public key.
 
+## Production update channel
+
+- Manifest: `https://updates.hashhard.cc/hashhard-miner-app/latest.json`
+- Artifacts: `https://updates.hashhard.cc/hashhard-miner-app/`
+- Public key: `app/updater.pub` (key ID `2296C78386010DF6`)
+- Hosting: Caddy site `updates.hashhard.cc`, root
+  `/var/www/hashhard-updates` on `hashhard-dedi`; the site snippet is kept in
+  the HashHard repo at `deploy/Caddyfile.updates.snippet`.
+
+Build unsigned artifacts with the production endpoint and public key baked
+in:
+
+```sh
+HASHHARD_UPDATE_ENDPOINT=https://updates.hashhard.cc/hashhard-miner-app/latest.json \
+HASHHARD_UPDATER_PUBKEY="$(cat app/updater.pub)" \
+./app/make-release.sh
+```
+
+`app/sign-release.sh` signs artifacts that are already in `app/dist/` and
+writes `latest.json`. Run it on the offline signing machine:
+
+```sh
+MINISIGN_SECRET_KEY=/secure/offline/hashhard-miner-updates.key \
+HASHHARD_UPDATE_BASE_URL=https://updates.hashhard.cc/hashhard-miner-app \
+./app/sign-release.sh
+```
+
+Then upload the two artifacts, their `.minisig` files, `latest.json`,
+`SHA256SUMS`, `SHA256SUMS.minisig`, and `release.json` to the hosting root.
+Do not publish unsigned artifacts.
+
 ## What the packages contain
 
 - `usr/bin/hashhard-miner-app` — Tauri shell.
@@ -106,9 +137,9 @@ minisign secret key.
 
 ## Still operator-gated
 
-- The minisign/GPG secret key and an offline signing environment.
-- The production updater public key and HTTPS endpoint, plus publishing
-  `latest.json` and the signed artifacts at that endpoint.
+- Signing `0.1.1` with the production minisign key and publishing its
+  artifacts plus `latest.json`. The HTTPS endpoint, public key and hosting
+  are in place; the artifacts are built but unsigned.
 - A full desktop-VM pass on 22.04/24.04. Clean LXD containers have passed
   real `apt` install, launch under Xvfb, upgrade and remove, plus a
   500-submit sidecar run on each image; the full desktop VM is still the
