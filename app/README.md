@@ -69,6 +69,10 @@ then stops the sidecar and verifies the process is gone. It is Linux-only
 and needs `cargo test --workspace` (or a prior `cargo build -p
 hashhard-miner`) so the sidecar exists.
 
+The Tauri package build script requires the staged sidecars; run
+`./app/build-sidecars.sh` once before `cargo test --manifest-path
+app/src-tauri/Cargo.toml` in a fresh checkout.
+
 ## Security boundary
 
 - No `shell`, `open`, `fs` or updater plugin is installed. Only
