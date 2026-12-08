@@ -3,6 +3,14 @@
 CPU and GPU miner for the [HashHard](https://hashhard.cc) pools. GPL-3.0-only;
 source: https://github.com/kdsmith18542/hashhard-miner. No dev fee, no telemetry.
 
+## Unreleased
+
+- **Stratum TLS:** `--pool stratum+ssl://host:port` (also `stratum+tls://`)
+  connects over TLS and verifies the pool's certificate against the Mozilla
+  root store. A bare `host:port` stays plaintext, and `stratum+tcp://` is an
+  explicit plaintext form. The desktop app now offers TCP 3345 / TLS 3355
+  presets and keeps the scheme in the saved profile.
+
 ## Changes in v0.1.2
 
 - **JSON v1 desktop contract:** `--json` now emits structured `job`,
@@ -49,7 +57,7 @@ download against `SHA256SUMS` here and on hashhard.cc/help before allowing it.
 
 ## Quick start
 
-    hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1...,corg=C..."
+    hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1..."
     hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
     hashhard-miner --list-devices    # GPUs and their --device numbers
     hashhard-miner --algo scrypt --kat   # check every device against a known block

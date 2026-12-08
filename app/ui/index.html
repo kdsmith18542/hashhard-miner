@@ -34,7 +34,13 @@
               <option value="luckyhash">LuckyHash (Lucky Lode + Trellis)</option>
             </select>
           </label>
-          <label>Pool(s), one per line <textarea id="profile-pools" rows="2" required placeholder="hashhard.cc:3345"></textarea></label>
+          <label>Pool(s), one per line <textarea id="profile-pools" rows="2" required placeholder="hashhard.cc:3345 or stratum+ssl://hashhard.cc:3355"></textarea></label>
+          <div class="pool-presets" id="pool-presets">
+            <button type="button" class="secondary" data-algo="scrypt" data-pool="hashhard.cc:3345">Scrypt TCP 3345</button>
+            <button type="button" class="secondary" data-algo="scrypt" data-pool="stratum+ssl://hashhard.cc:3355">Scrypt TLS 3355</button>
+            <button type="button" class="secondary" data-algo="luckyhash" data-pool="hashhard.cc:3344">LuckyHash 3344</button>
+            <span class="hint">TLS verifies the pool certificate; self-signed pools are refused.</span>
+          </div>
           <label>Payout login <input id="profile-user" required maxlength="512" placeholder="LTC_ADDR.rig or LUCKY.TRELLIS.rig" /></label>
           <label>Pool password (runtime only) <input id="profile-pass" type="password" autocomplete="off" placeholder="x, d=65536, child addresses…" /></label>
 

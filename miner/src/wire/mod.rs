@@ -6,6 +6,7 @@ pub mod scrypt_v1;
 
 use crate::backend::{Candidate, Rig};
 use crate::report::Reporter;
+use conn::PoolStream;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -139,16 +140,21 @@ pub fn run_pools(
     }
 }
 
-fn connect(pool: &str) -> Result<TcpStream, String> {
-    let addrs = pool
+fn connect(pool: &str) -> Result<PoolStream, String> {
+    let addr = parse_pool(pool)?;
+    let addrs = (addr.host.as_str(), addr.port)
         .to_socket_addrs()
-        .map_err(|e| format!("resolve: {e}"))?;
+        .map_err(|e| format!("resolve {}: {e}", addr.host))?;
     let mut last = "no address".to_string();
     for a in addrs {
         match TcpStream::connect_timeout(&a, Duration::from_secs(10)) {
             Ok(s) => {
                 let _ = s.set_nodelay(true);
-                return Ok(s);
+                return if addr.tls {
+                    PoolStream::tls(s, &addr.host)
+                } else {
+                    Ok(PoolStream::plain(s))
+                };
             }
             Err(e) => last = format!("connect: {e}"),
         }
@@ -156,9 +162,109 @@ fn connect(pool: &str) -> Result<TcpStream, String> {
     Err(last)
 }
 
+/// A `--pool` value: `HOST:PORT`, optionally prefixed with
+/// `stratum+tcp://` or `stratum+ssl://` (TLS). `stratum+tls://` and
+/// `stratum://` are accepted too; a bare `HOST:PORT` is plaintext.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PoolAddr {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+fn parse_pool(raw: &str) -> Result<PoolAddr, String> {
+    let (rest, tls) = if let Some(r) = raw.strip_prefix("stratum+ssl://") {
+        (r, true)
+    } else if let Some(r) = raw.strip_prefix("stratum+tls://") {
+        (r, true)
+    } else if let Some(r) = raw.strip_prefix("tls://") {
+        (r, true)
+    } else if let Some(r) = raw.strip_prefix("stratum+tcp://") {
+        (r, false)
+    } else if let Some(r) = raw.strip_prefix("stratum://") {
+        (r, false)
+    } else if raw.contains("://") {
+        return Err("unsupported scheme (use stratum+tcp:// or stratum+ssl://)".to_string());
+    } else {
+        (raw, false)
+    };
+    let (host, port) = rest
+        .rsplit_once(':')
+        .ok_or_else(|| "expected HOST:PORT".to_string())?;
+    let port: u16 = port.parse().map_err(|_| format!("bad port {port}"))?;
+    if port == 0 {
+        return Err("port must be 1-65535".to_string());
+    }
+    if host.is_empty()
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || host.contains(['/', '?', '#', '@'])
+    {
+        return Err("invalid host".to_string());
+    }
+    let bracketed = host.starts_with('[') && host.ends_with(']');
+    if host.starts_with('[') != host.ends_with(']') {
+        return Err("mismatched IPv6 brackets".to_string());
+    }
+    if host.contains(':') && !bracketed {
+        return Err("wrap an IPv6 host in [brackets]".to_string());
+    }
+    let host = if bracketed {
+        &host[1..host.len() - 1]
+    } else {
+        host
+    };
+    if host.is_empty() {
+        return Err("invalid host".to_string());
+    }
+    Ok(PoolAddr {
+        host: host.to_string(),
+        port,
+        tls,
+    })
+}
+
 pub(crate) fn sleep_unless(stop: &AtomicBool, d: Duration) {
     let t = Instant::now();
     while t.elapsed() < d && !stop.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_pool, PoolAddr};
+
+    #[test]
+    fn pool_urls_parse_into_host_port_and_transport() {
+        let want = |host: &str, port: u16, tls: bool| PoolAddr {
+            host: host.into(),
+            port,
+            tls,
+        };
+        assert_eq!(
+            parse_pool("hashhard.cc:3345").unwrap(),
+            want("hashhard.cc", 3345, false)
+        );
+        assert_eq!(
+            parse_pool("stratum+tcp://hashhard.cc:3345").unwrap(),
+            want("hashhard.cc", 3345, false)
+        );
+        assert_eq!(
+            parse_pool("stratum+ssl://hashhard.cc:3355").unwrap(),
+            want("hashhard.cc", 3355, true)
+        );
+        assert_eq!(
+            parse_pool("stratum+tls://hashhard.cc:3355").unwrap(),
+            want("hashhard.cc", 3355, true)
+        );
+        assert_eq!(parse_pool("[::1]:3355").unwrap(), want("::1", 3355, false));
+        assert_eq!(
+            parse_pool("stratum+ssl://[::1]:3355").unwrap(),
+            want("::1", 3355, true)
+        );
+        assert!(parse_pool("https://hashhard.cc:3355").is_err());
+        assert!(parse_pool("hashhard.cc").is_err());
+        assert!(parse_pool("hashhard.cc:0").is_err());
+        assert!(parse_pool("bad host:3345").is_err());
     }
 }

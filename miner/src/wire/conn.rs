@@ -1,44 +1,118 @@
-//! Line-delimited JSON-RPC over TCP: a reader thread feeds a channel.
+//! Line-delimited JSON-RPC over a pool connection: plaintext TCP or TLS.
+//!
+//! The connection is single-threaded on purpose: Stratum V1 is a tiny
+//! request/response stream and the session loop polls it every 20 ms while
+//! draining mined candidates. TLS cannot be split across a reader thread
+//! (`rustls::StreamOwned` needs `&mut` for both directions), so reads use a
+//! short socket timeout and writes happen between them.
 
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+/// One pool connection: plaintext or TLS over the same socket.
+pub(crate) enum PoolStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl PoolStream {
+    pub(crate) fn plain(tcp: TcpStream) -> Self {
+        Self::Plain(tcp)
+    }
+
+    /// Wrap `tcp` in TLS, verifying the pool's certificate against the
+    /// Mozilla root store. `host` is both the SNI name and the name checked
+    /// against the certificate, so a TLS pool URL must use the same host
+    /// miners reach it by.
+    pub(crate) fn tls(tcp: TcpStream, host: &str) -> Result<Self, String> {
+        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| format!("TLS server name {host}: {e}"))?;
+        let conn = rustls::ClientConnection::new(tls_config(), name)
+            .map_err(|e| format!("TLS setup for {host}: {e}"))?;
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+        // The handshake gets a generous timeout; the session shortens it.
+        stream
+            .sock
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| format!("TLS read timeout: {e}"))?;
+        stream
+            .conn
+            .complete_io(&mut stream.sock)
+            .map_err(|e| format!("TLS handshake with {host}: {e}"))?;
+        Ok(Self::Tls(Box::new(stream)))
+    }
+
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Self::Plain(s) => s,
+            Self::Tls(s) => &s.sock,
+        }
+    }
+
+    fn set_read_timeout(&self, d: Duration) -> io::Result<()> {
+        self.tcp().set_read_timeout(Some(d))
+    }
+}
+
+impl Read for PoolStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for PoolStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// Built once per process. `webpki-roots` is static Mozilla data, so the
+/// miner does not depend on the host's CA bundle (and cannot drift with it).
+fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            Arc::new(
+                rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            )
+        })
+        .clone()
+}
+
 pub(crate) struct Conn {
-    w: TcpStream,
-    lines: Receiver<Result<Value, String>>,
+    stream: PoolStream,
+    /// Bytes read but not yet delivered as a `\n`-terminated line.
+    buf: Vec<u8>,
     next_id: u64,
     /// When the pool last sent anything.
     last: Instant,
 }
 
 impl Conn {
-    pub(crate) fn new(stream: TcpStream) -> Result<Self, String> {
-        let r = stream.try_clone().map_err(|e| e.to_string())?;
-        let (tx, lines) = channel();
-        std::thread::spawn(move || {
-            let mut r = BufReader::new(r);
-            loop {
-                let msg = match read_line_bounded(&mut r, MAX_LINE) {
-                    Ok(None) => break,
-                    Ok(Some(l)) if l.trim().is_empty() => continue,
-                    Ok(Some(l)) => {
-                        serde_json::from_str(&l).map_err(|e| format!("bad json from pool: {e}"))
-                    }
-                    Err(e) => Err(e),
-                };
-                let fatal = msg.is_err();
-                if tx.send(msg).is_err() || fatal {
-                    return;
-                }
-            }
-            let _ = tx.send(Err("pool closed the connection".into()));
-        });
+    pub(crate) fn new(stream: PoolStream) -> Result<Self, String> {
         Ok(Self {
-            w: stream,
-            lines,
+            stream,
+            buf: Vec::new(),
             next_id: 1,
             last: Instant::now(),
         })
@@ -52,64 +126,84 @@ impl Conn {
             "{}\n",
             json!({"id": id, "method": method, "params": params})
         );
-        self.w
+        self.stream
             .write_all(line.as_bytes())
             .map_err(|e| format!("write: {e}"))?;
         Ok(id)
     }
 
-    /// Next message, `Ok(None)` on timeout. Fails once the pool has been
-    /// silent for longer than `limit`.
+    /// Next message, `Ok(None)` after `t` with nothing to deliver. Fails once
+    /// the pool has been silent for longer than `limit`.
     pub(crate) fn recv(&mut self, t: Duration, limit: Duration) -> Result<Option<Value>, String> {
-        match self.lines.recv_timeout(t) {
-            Ok(m) => {
+        let deadline = Instant::now() + t;
+        loop {
+            if let Some(line) = take_line(&mut self.buf, MAX_LINE)? {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let msg =
+                    serde_json::from_str(&line).map_err(|e| format!("bad json from pool: {e}"))?;
                 self.last = Instant::now();
-                m.map(Some)
+                return Ok(Some(msg));
             }
-            Err(RecvTimeoutError::Timeout) if self.last.elapsed() > limit => Err(format!(
-                "no message from the pool for {}s",
-                self.last.elapsed().as_secs()
-            )),
-            Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err("pool reader stopped".into()),
+            let now = Instant::now();
+            if now >= deadline {
+                if self.last.elapsed() > limit {
+                    return Err(format!(
+                        "no message from the pool for {}s",
+                        self.last.elapsed().as_secs()
+                    ));
+                }
+                return Ok(None);
+            }
+            self.stream
+                .set_read_timeout((deadline - now).max(Duration::from_millis(1)))
+                .map_err(|e| format!("read timeout: {e}"))?;
+            let mut chunk = [0u8; 4096];
+            match self.stream.read(&mut chunk) {
+                Ok(0) => return Err("pool closed the connection".into()),
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(format!("read: {e}")),
+            }
         }
     }
 }
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        let _ = self.w.shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.tcp().shutdown(Shutdown::Both);
     }
 }
 
 /// Longest line accepted from a pool; real messages are a few KiB.
 const MAX_LINE: usize = 64 * 1024;
 
-/// One `\n`-terminated line of at most `max` bytes (the newline and a `\r`
-/// stripped); `Ok(None)` at end of stream. A longer line is an error, so a
-/// broken or hostile pool cannot grow the buffer without bound.
-pub(crate) fn read_line_bounded<R: BufRead>(
-    r: &mut R,
-    max: usize,
-) -> Result<Option<String>, String> {
-    let mut buf = Vec::new();
-    r.take(max as u64 + 1)
-        .read_until(b'\n', &mut buf)
-        .map_err(|e| format!("read: {e}"))?;
-    if buf.is_empty() {
-        return Ok(None);
-    }
-    if buf.last() == Some(&b'\n') {
-        buf.pop();
-        if buf.last() == Some(&b'\r') {
-            buf.pop();
+/// Take one `\n`-terminated line (stripping `\r\n`) out of `buf`, or
+/// `Ok(None)` if no complete line is buffered yet. A line over `max` is an
+/// error, so a broken or hostile pool cannot grow the buffer without bound.
+fn take_line(buf: &mut Vec<u8>, max: usize) -> Result<Option<String>, String> {
+    if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+        let mut line: Vec<u8> = buf.drain(..=pos).collect();
+        line.pop(); // \n
+        if line.last() == Some(&b'\r') {
+            line.pop();
         }
-    } else if buf.len() > max {
+        if line.len() > max {
+            return Err(format!("pool sent a line over {max} bytes"));
+        }
+        return String::from_utf8(line)
+            .map(Some)
+            .map_err(|_| "pool sent a line that is not UTF-8".into());
+    }
+    if buf.len() > max {
         return Err(format!("pool sent a line over {max} bytes"));
     }
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|_| "pool sent a line that is not UTF-8".into())
+    Ok(None)
 }
 
 /// The JSON-RPC error of a response as text.
@@ -132,20 +226,36 @@ pub(crate) fn error_text(m: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{error_text, read_line_bounded};
+    use super::{error_text, take_line};
     use serde_json::json;
-    use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn partial_lines_stay_buffered_until_the_newline() {
+        let mut buf = Vec::new();
+        assert_eq!(take_line(&mut buf, 16).unwrap(), None);
+        buf.extend_from_slice(b"{\"a\":1}");
+        assert_eq!(take_line(&mut buf, 16).unwrap(), None);
+        buf.extend_from_slice(b"\r\n{\"b\":2}\n");
+        assert_eq!(
+            take_line(&mut buf, 16).unwrap().as_deref(),
+            Some("{\"a\":1}")
+        );
+        assert_eq!(
+            take_line(&mut buf, 16).unwrap().as_deref(),
+            Some("{\"b\":2}")
+        );
+        assert_eq!(take_line(&mut buf, 16).unwrap(), None);
+    }
 
     #[test]
     fn lines_longer_than_the_cap_are_an_error_not_a_memory_hog() {
-        let mut r = BufReader::new(Cursor::new(b"ab\ncdef\n".to_vec()));
-        assert_eq!(read_line_bounded(&mut r, 4).unwrap(), Some("ab".into()));
-        assert_eq!(read_line_bounded(&mut r, 4).unwrap(), Some("cdef".into()));
-        assert_eq!(read_line_bounded(&mut r, 4).unwrap(), None);
-        let mut r = BufReader::new(Cursor::new(vec![b'x'; 100_000]));
-        assert!(read_line_bounded(&mut r, 65_536).is_err());
-        let mut r = BufReader::new(Cursor::new(b"\xff\xfe\n".to_vec()));
-        assert!(read_line_bounded(&mut r, 16).is_err(), "not UTF-8");
+        let mut buf = vec![b'x'; 100_000];
+        assert!(take_line(&mut buf, 65_536).is_err());
+        let mut buf = vec![b'x'; 100_000];
+        buf.push(b'\n');
+        assert!(take_line(&mut buf, 65_536).is_err());
+        let mut buf = b"\xff\xfe\n".to_vec();
+        assert!(take_line(&mut buf, 16).is_err(), "not UTF-8");
     }
 
     #[test]

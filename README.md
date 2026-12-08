@@ -5,7 +5,7 @@ algorithm the pool hosts:
 
 | `--algo` | Pool | Coins |
 |---|---|---|
-| `scrypt` | `hashhard.cc:3345` | Litecoin, with Dogecoin, Soqucoin and CorgiCoin merged |
+| `scrypt` | `hashhard.cc:3345` (TLS `:3355`) | Litecoin, with Dogecoin, Soqucoin and other merged children |
 | `luckyhash` | `hashhard.cc:3344` | Lucky Lode, with Trellis merged |
 
 Linux and Windows, x86_64. GPL-3.0-only. No dev fee and no telemetry: the
@@ -14,8 +14,14 @@ miner talks only to the pools you name. A Linux desktop shell is in
 
 ## Usage
 
-    hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1...,corg=C..."
+    hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1..."
+    hashhard-miner --algo scrypt    --pool stratum+ssl://hashhard.cc:3355 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1..."
     hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
+
+- **TLS:** prefix the pool with `stratum+ssl://` (HashHard serves Scrypt TLS
+  on port 3355). The certificate is verified against the Mozilla root store;
+  self-signed or expired certificates are refused. A bare `HOST:PORT` stays
+  plaintext, and `stratum+tcp://` is accepted as an explicit plaintext form.
 
 - **Login:** your addresses pick the coins you are paid in. Scrypt: your
   Litecoin address (`.rig` optional), with child-chain payout addresses in
@@ -43,7 +49,8 @@ miner talks only to the pools you name. A Linux desktop shell is in
 
 Two builds per OS: `hashhard-miner` (GPU + CPU; needs an OpenCL driver to start)
 and `hashhard-miner-cpu` (CPU only, starts anywhere). ASIC miners don't need this
-program: point the ASIC at `stratum+tcp://hashhard.cc:3345`.
+program: point the ASIC at `stratum+tcp://hashhard.cc:3345`, or
+`stratum+ssl://hashhard.cc:3355` if its firmware offers TLS.
 
 ## Building
 

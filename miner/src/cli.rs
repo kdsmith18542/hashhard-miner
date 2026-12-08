@@ -5,12 +5,14 @@ use crate::wire::Algo;
 pub const USAGE: &str = "\
 hashhard-miner: CPU + GPU miner for the HashHard pools (GPL-3.0-only)
 
-  hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass \"doge=D...,soq=sq1...,corg=C...\"
+  hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass \"doge=D...,soq=sq1...\"
+  hashhard-miner --algo scrypt    --pool stratum+ssl://hashhard.cc:3355 --user LTC_ADDR.rig --pass \"doge=D...,soq=sq1...\"
   hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
   hashhard-miner --algo scrypt|luckyhash --bench | --kat   [device flags]
   hashhard-miner --list-devices | --autotune [--device N] | --version
 
-pool:     --algo scrypt|luckyhash  --pool HOST:PORT (repeat for failover)  --user U  --pass P
+pool:     --algo scrypt|luckyhash  --pool [stratum+tcp://|stratum+ssl://]HOST:PORT
+          (repeat for failover)  --user U  --pass P
 devices:  --cpu  --gpu  (both allowed; default: every GPU, else CPU)
           --threads N (CPU)  --device N|P:D (repeatable, see --list-devices)
 safety:   --max-temp C (pause above C, resume at C-5)

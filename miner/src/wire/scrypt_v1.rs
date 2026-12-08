@@ -3,14 +3,13 @@
 //! `set_difficulty [d]`; notify `[job, prevhash, coinb1, coinb2, branch,
 //! version, nbits, ntime, clean]`; submit `[user, job, en2, ntime, nonce]`.
 
-use super::conn::{error_text, Conn};
+use super::conn::{error_text, Conn, PoolStream};
 use super::SessionCtx;
 use crate::backend::{HeaderFn, TemplateKind, WorkTemplate};
 use crate::hex::{hex, unhex};
 use crate::scrypt::{meets, share_target, Job};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -76,7 +75,7 @@ impl JobBook {
 }
 
 /// Runs one connection. `Ok(true)` once a job arrived (the pool works).
-pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
+pub(crate) fn session(stream: PoolStream, ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
     // Hits still queued from an earlier connection belong to dead jobs.
     while ctx.rx.try_recv().is_ok() {}
     let floor = *ctx.generation + 1;

@@ -70,6 +70,9 @@ button.secondary { background: #1b1e19; }
 button.danger { background: #2a1918; border-color: #5c2d2a; color: #f0a49e; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 .actions, .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pool-presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 10px; }
+.pool-presets button { padding: 4px 8px; font-size: 12px; }
+.pool-presets .hint { margin: 0; }
 .tools { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .log-panel { min-height: 520px; display: flex; flex-direction: column; }
 .log-head { display: flex; justify-content: space-between; align-items: center; }

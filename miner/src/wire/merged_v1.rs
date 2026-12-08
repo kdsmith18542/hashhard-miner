@@ -6,7 +6,7 @@
 //! (vardiff re-sends the job); there is no `set_difficulty`. Only the newest
 //! job id is ever accepted, so every new id is treated as clean.
 
-use super::conn::{error_text, Conn};
+use super::conn::{error_text, Conn, PoolStream};
 use super::SessionCtx;
 use crate::backend::{TemplateKind, WorkTemplate};
 use crate::hex::unhex;
@@ -14,7 +14,6 @@ use crate::lucky::preimage;
 use crate::scrypt::meets;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::TcpStream;
 use std::time::Duration;
 
 fn target(v: &Value, what: &str) -> Result<[u8; 32], String> {
@@ -24,7 +23,7 @@ fn target(v: &Value, what: &str) -> Result<[u8; 32], String> {
 }
 
 /// Runs one connection. `Ok(true)` once a job arrived.
-pub(crate) fn session(stream: TcpStream, ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
+pub(crate) fn session(stream: PoolStream, ctx: &mut SessionCtx<'_>) -> Result<bool, String> {
     while ctx.rx.try_recv().is_ok() {}
     let floor = *ctx.generation + 1;
     let mut c = Conn::new(stream)?;

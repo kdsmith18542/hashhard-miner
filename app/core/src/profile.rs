@@ -21,7 +21,7 @@ pub struct Profile {
     pub name: String,
     /// `scrypt` or `luckyhash`.
     pub algo: String,
-    /// `host:port`, tried in order.
+    /// `[stratum+ssl://]host:port`, tried in order.
     pub pools: Vec<String>,
     /// Payout address/login string (`ADDR[.rig]` or the merged pair).
     pub user: String,
@@ -205,7 +205,21 @@ fn validate_pools(pools: &[String]) -> Result<(), String> {
                 "pool '{pool}' contains whitespace or control characters"
             ));
         }
-        let Some((host, port)) = pool.rsplit_once(':') else {
+        // The scheme is transport, not part of the host. Bare host:port is
+        // plaintext, exactly as the CLI treats it.
+        let rest = match pool.split_once("://") {
+            Some((scheme, rest)) => {
+                if !matches!(
+                    scheme,
+                    "stratum" | "stratum+tcp" | "stratum+ssl" | "stratum+tls" | "tls"
+                ) {
+                    return Err(format!("pool '{pool}' has an unsupported scheme"));
+                }
+                rest
+            }
+            None => pool.as_str(),
+        };
+        let Some((host, port)) = rest.rsplit_once(':') else {
             return Err(format!("pool '{pool}' must be HOST:PORT"));
         };
         if host.is_empty()
@@ -223,6 +237,13 @@ fn validate_pools(pools: &[String]) -> Result<(), String> {
             return Err(format!(
                 "pool '{pool}' must wrap an IPv6 host in [brackets]"
             ));
+        }
+        if host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .is_empty()
+        {
+            return Err(format!("pool '{pool}' has an empty host"));
         }
         let port: u16 = port
             .parse()
@@ -439,6 +460,12 @@ mod tests {
         p.pools = vec!["hashhard.cc".into()];
         assert!(p.validate().unwrap_err().contains("HOST:PORT"));
         let mut p = profile();
+        p.pools = vec!["https://hashhard.cc:3355".into()];
+        assert!(p.validate().unwrap_err().contains("scheme"));
+        let mut p = profile();
+        p.pools = vec!["[]:3355".into()];
+        assert!(p.validate().unwrap_err().contains("empty host"));
+        let mut p = profile();
         p.algo = "sha256".into();
         assert!(p.validate().unwrap_err().contains("algo"));
         let mut p = profile();
@@ -447,6 +474,17 @@ mod tests {
         let mut p = profile();
         p.user = "two words".into();
         assert!(p.validate().unwrap_err().contains("whitespace"));
+    }
+
+    #[test]
+    fn tls_pool_scheme_is_accepted_and_passed_through() {
+        let mut p = profile();
+        p.pools = vec!["stratum+ssl://hashhard.cc:3355".into()];
+        p.validate().unwrap();
+        let args = p.miner_args("x", true);
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--pool", "stratum+ssl://hashhard.cc:3355"]));
     }
 
     #[test]

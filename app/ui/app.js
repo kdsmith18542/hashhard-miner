@@ -96,6 +96,7 @@ function fillForm(p) {
   document.getElementById("profile-gpu-batch").value = p?.gpu_batch ?? "";
   document.getElementById("form-title").textContent = p ? `Edit ${p.name}` : "New profile";
   renderProfiles(p?.id);
+  updatePoolPresets();
 }
 
 function renderProfiles(activeId) {
@@ -148,6 +149,20 @@ document.getElementById("profile-form").addEventListener("submit", async (e) => 
 });
 
 document.getElementById("new-profile").addEventListener("click", () => fillForm(null));
+
+const poolPresets = [...document.querySelectorAll("[data-pool]")];
+function updatePoolPresets() {
+  const algo = document.getElementById("profile-algo").value;
+  for (const b of poolPresets) b.hidden = b.dataset.algo !== algo;
+}
+document.getElementById("profile-algo").addEventListener("change", updatePoolPresets);
+
+for (const b of poolPresets) {
+  b.addEventListener("click", () => {
+    document.getElementById("profile-pools").value = b.dataset.pool;
+  });
+}
+updatePoolPresets();
 
 document.getElementById("start").addEventListener("click", async () => {
   try {

@@ -401,9 +401,11 @@ dependencies = [
  "ctrlc",
  "lm-miner",
  "lm-pow",
+ "rustls",
  "scrypt",
  "serde_json",
  "sha2",
+ "webpki-roots",
 ]
 
 [[package]]
