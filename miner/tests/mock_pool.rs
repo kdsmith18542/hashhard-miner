@@ -51,7 +51,11 @@ fn spawn_scrypt_pool(diff: f64, after: ScryptAfter) -> (SocketAddr, Submits, Arc
     spawn_scrypt_pool_on("127.0.0.1:0", diff, after)
 }
 
-fn spawn_scrypt_pool_on(bind: &str, diff: f64, after: ScryptAfter) -> (SocketAddr, Submits, Arc<Mutex<usize>>) {
+fn spawn_scrypt_pool_on(
+    bind: &str,
+    diff: f64,
+    after: ScryptAfter,
+) -> (SocketAddr, Submits, Arc<Mutex<usize>>) {
     let l = TcpListener::bind(bind).unwrap();
     let addr = l.local_addr().unwrap();
     let submits: Submits = Arc::default();
@@ -225,7 +229,10 @@ fn scrypt_fails_over_to_second_pool() {
 /// tries it again and returns once it is back.
 #[test]
 fn scrypt_fails_back_to_the_first_pool_when_it_returns() {
-    let primary = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // closed on drop
+    let primary = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap(); // closed on drop
     let (backup, backup_submits, _) = spawn_scrypt_pool(0.001, ScryptAfter::Nothing);
     let primary_submits: Submits = Arc::default();
     let p2 = primary_submits.clone();
@@ -247,11 +254,19 @@ fn scrypt_fails_back_to_the_first_pool_when_it_returns() {
         }
     });
     let ps = primary_submits.clone();
-    mine_scrypt(vec![primary.to_string(), backup.to_string()], &backup_submits, move |_| {
-        ps.lock().unwrap().iter().any(|x| x.2)
-    });
-    assert!(backup_submits.lock().unwrap().iter().any(|x| x.2), "never mined on the backup");
-    assert!(primary_submits.lock().unwrap().iter().any(|x| x.2), "never returned to the first pool");
+    mine_scrypt(
+        vec![primary.to_string(), backup.to_string()],
+        &backup_submits,
+        move |_| ps.lock().unwrap().iter().any(|x| x.2),
+    );
+    assert!(
+        backup_submits.lock().unwrap().iter().any(|x| x.2),
+        "never mined on the backup"
+    );
+    assert!(
+        primary_submits.lock().unwrap().iter().any(|x| x.2),
+        "never returned to the first pool"
+    );
 }
 
 /// A pool that accepts the connection and then says nothing (hung process,
