@@ -23,8 +23,21 @@
     }
   },
   "bundle": {
-    "active": false,
-    "targets": "all",
-    "icon": []
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "category": "Utility",
+    "shortDescription": "Mine to your own HashHard payout address",
+    "longDescription": "A thin Linux desktop shell around the HashHard miner. It stores public payout/device settings only; it never holds keys, signs transactions, or moves funds.",
+    "resources": {
+      "bin/hashhard-miner": "bin/hashhard-miner",
+      "bin/hashhard-miner-cpu": "bin/hashhard-miner-cpu",
+      "bin/sidecar-manifest.json": "bin/sidecar-manifest.json"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ]
   }
 }

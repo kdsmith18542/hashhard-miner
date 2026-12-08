@@ -2,3 +2,6 @@ target/
 target-cpu/
 
 app/src-tauri/gen/
+
+app/src-tauri/bin/
+app/dist/

@@ -42,6 +42,20 @@ is entered at start time and is **not persisted**.
 a mismatch refuses to start the miner. Packaging (T3) will replace this
 development path with the bundled sidecar and a signed updater.
 
+## Packaging (T3 start)
+
+```sh
+./app/make-release.sh              # deb + AppImage + SHA256SUMS
+MINISIGN_SECRET_KEY=/offline/key ./app/make-release.sh --no-build
+```
+
+Packages carry both `hashhard-miner` and `hashhard-miner-cpu` under
+`usr/lib/HashHard Miner/bin`, plus `sidecar-manifest.json`. The shell
+resolves that resource directory at startup and verifies the GPU sidecar
+against the manifest before starting it. See [`RELEASE.md`](RELEASE.md)
+and [`WALKTHROUGH-T3.md`](WALKTHROUGH-T3.md) for signing and the remaining
+install/updater work.
+
 ## Tests
 
 ```sh

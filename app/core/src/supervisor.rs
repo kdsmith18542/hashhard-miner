@@ -81,7 +81,11 @@ impl Supervisor {
             // Linux-only ticket; the pre-exec hook is async-signal-safe.
             unsafe {
                 cmd.pre_exec(|| {
-                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    // SIGKILL, not SIGTERM: the miner installs a Ctrl-C
+                    // handler that can keep it alive while it unwinds. If
+                    // the app dies, the kernel must reap the sidecar even
+                    // when no Rust destructor gets to run.
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                     if libc::getppid() == 1 {

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::State;
+use tauri::{Manager, State};
 
 /// Every command exposed to the webview. Keep this list in sync with the
 /// `generate_handler!` list below; Tauri commands are not ACL-checked by
@@ -38,8 +38,10 @@ struct AppState {
     pending: Arc<Mutex<VecDeque<Value>>>,
     /// Full session history for export (bounded).
     history: Arc<Mutex<VecDeque<Value>>>,
-    binary: Option<PathBuf>,
-    pin: Option<String>,
+    /// Resolved sidecar path, and the optional bundle SHA-256 pin. Both can
+    /// be filled from the bundle resource directory in `setup`.
+    binary: Mutex<Option<PathBuf>>,
+    pin: Mutex<Option<String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
@@ -71,15 +73,16 @@ fn log_value(event: SidecarEvent) -> Value {
 }
 
 fn start_impl(state: &AppState, profile: &Profile, pass: &str) -> Result<u32, String> {
-    let binary = state.binary.as_deref().ok_or_else(|| {
+    let binary = lock(&state.binary)?.clone().ok_or_else(|| {
         "miner sidecar not found (set HASHHARD_MINER_BIN or build the workspace)".to_string()
     })?;
+    let pin = lock(&state.pin)?.clone();
     let mut slot = lock(&state.supervisor)?;
     if let Some(mut old) = slot.take() {
         old.stop()?;
     }
     let (tx, rx) = mpsc::channel();
-    let sup = Supervisor::spawn(binary, profile, pass, state.pin.as_deref(), tx)?;
+    let sup = Supervisor::spawn(&binary, profile, pass, pin.as_deref(), tx)?;
     let pid = sup.pid();
     let pending = Arc::clone(&state.pending);
     let history = Arc::clone(&state.history);
@@ -144,11 +147,13 @@ fn sidecar_status(state: State<'_, AppState>) -> Result<MinerStatus, String> {
         Some(s) => s.is_running()?,
         None => false,
     };
+    let binary = lock(&state.binary)?;
+    let pin = lock(&state.pin)?;
     Ok(MinerStatus {
         running,
         pid: slot.as_ref().map(Supervisor::pid),
-        binary: state.binary.as_ref().map(|p| p.display().to_string()),
-        pinned: state.pin.as_ref().is_some_and(|p| !p.is_empty()),
+        binary: binary.as_ref().map(|p| p.display().to_string()),
+        pinned: pin.as_ref().is_some_and(|p| !p.is_empty()),
     })
 }
 
@@ -209,11 +214,11 @@ async fn run_tool(
     profile: Profile,
     tool: String,
 ) -> Result<ToolOutput, String> {
-    let binary = state
-        .binary
+    let binary = lock(&state.binary)?
         .clone()
         .ok_or_else(|| "miner sidecar not found".to_string())?;
-    if let Some(pin) = state.pin.as_deref() {
+    let pin = lock(&state.pin)?.clone();
+    if let Some(pin) = pin.as_deref() {
         verify_sidecar(&binary, pin, None)?;
     }
     let tool_name = tool.clone();
@@ -284,13 +289,62 @@ pub fn run() {
         supervisor: Mutex::new(None),
         pending: Arc::new(Mutex::new(VecDeque::new())),
         history: Arc::new(Mutex::new(VecDeque::new())),
-        binary: resolve_binary(),
-        pin: std::env::var("HASHHARD_MINER_SHA256")
-            .ok()
-            .filter(|s| !s.is_empty()),
+        binary: Mutex::new(resolve_binary()),
+        pin: Mutex::new(
+            std::env::var("HASHHARD_MINER_SHA256")
+                .ok()
+                .filter(|s| !s.is_empty()),
+        ),
     };
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(state)
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                let state = window.app_handle().state::<AppState>();
+                if let Ok(mut slot) = state.supervisor.lock() {
+                    if let Some(mut sup) = slot.take() {
+                        let _ = sup.stop();
+                    }
+                };
+            }
+        })
+        .setup(|app| {
+            // Bundled layout: <resource_dir>/bin/hashhard-miner and
+            // <resource_dir>/bin/sidecar-manifest.json.
+            if let Ok(res) = app.path().resource_dir() {
+                let state = app.state::<AppState>();
+                let sidecar = res.join("bin/hashhard-miner");
+                if sidecar.is_file() {
+                    let mut slot = state
+                        .binary
+                        .lock()
+                        .map_err(|_| "app state is poisoned".to_string())?;
+                    if slot.is_none() {
+                        *slot = Some(sidecar);
+                    }
+                }
+                let manifest = res.join("bin/sidecar-manifest.json");
+                // A dev override points at a different binary than the
+                // bundle manifest pins; do not apply the bundle pin to it.
+                let env_override = std::env::var_os("HASHHARD_MINER_BIN").is_some();
+                if !env_override {
+                    if let Ok(text) = std::fs::read_to_string(&manifest) {
+                        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                            if let Some(hash) = v["gpu"]["sha256"].as_str() {
+                                let mut pin = state
+                                    .pin
+                                    .lock()
+                                    .map_err(|_| "app state is poisoned".to_string())?;
+                                if pin.is_none() {
+                                    *pin = Some(hash.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_profiles,
             save_profile,
@@ -303,8 +357,18 @@ pub fn run() {
             run_tool,
             export_logs,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the HashHard Miner app");
+        .build(tauri::generate_context!())
+        .expect("error while building the HashHard Miner app");
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            let state = app_handle.state::<AppState>();
+            if let Ok(mut slot) = state.supervisor.lock() {
+                if let Some(mut sup) = slot.take() {
+                    let _ = sup.stop();
+                }
+            };
+        }
+    });
 }
 
 #[cfg(test)]
