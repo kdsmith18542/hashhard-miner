@@ -83,6 +83,30 @@ both artifacts and `SHA256SUMS`; `sha256sum -c SHA256SUMS` passed.
 `linux-x86_64` (AppImage) entry, each with the base64 signature Tauri
 expects. The throwaway key is outside the repo and is not part of a release.
 
+## Production 0.1.1 update drill
+
+The production channel is live at
+`https://updates.hashhard.cc/hashhard-miner-app/` (Caddy static vhost,
+valid certificate, `latest.json` served `no-cache`, artifacts immutable).
+`0.1.1` was signed with the production key (`2296C78386010DF6`); both
+artifacts, `SHA256SUMS`, and the downloaded HTTPS copies passed
+`minisign -Vm` and `sha256sum -c`.
+
+The in-app update path was exercised with the **0.1.0** extracted AppImage
+tree:
+
+- launched with the production endpoint/public key (the 0.1.0 build
+  predates the baked production values),
+- **Check for updates** reported `available: 0.1.1`,
+- **Install update** downloaded and verified the signed AppImage,
+- the installed file became exactly the hosted artifact:
+  `176c9a73c140c102b3938c301f2e43150cff9d3f4e65f657cf816db6b82ed75d`,
+- the UI reported `installed 0.1.1; restart to use it`.
+
+A local DNS override was used for this drill because this machine’s resolver
+had not yet caught up with the new `updates` record; the server and public
+resolver both returned `40.160.34.83`.
+
 ## dpkg install / upgrade / remove drill
 
 The host has no sudo password, so the drill used a throwaway dpkg root as
@@ -131,11 +155,11 @@ normally. Building on a 22.04 baseline would remove that cosmetic warning.
 
 ## Still to do for T3 acceptance
 
-- A full desktop-VM pass on 22.04/24.04; the clean-container drill above
-  covers package install, launch, upgrade, remove and sidecar execution.
+- A full desktop-VM pass on 22.04/24.04 is optional; the clean-container
+  drill above covers package install, launch, upgrade, remove and sidecar
+  execution, and the production 0.1.1 updater drill passed.
 - Build on an Ubuntu 22.04 baseline to remove the cosmetic weak-GLIBC
   warning (or confirm it is acceptable for the supported range).
-- Operator minisign/GPG key, production updater public key and HTTPS
-  endpoint; publish `latest.json` and signed artifacts there.
-- Release CI with the operator signing environment.
+- Future release signing/versioning remains an operator step.
+- Release CI with the operator signing environment, if CI signing is chosen.
 - Windows packaging and Authenticode.

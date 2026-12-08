@@ -5,6 +5,9 @@
 optionally signs it with the operator's minisign key. Artifacts land in the
 gitignored `app/dist/`.
 
+**Current release: `0.1.1`, signed with key `2296C78386010DF6` and published
+at `https://updates.hashhard.cc/hashhard-miner-app/`.**
+
 ```sh
 # Unsigned local build:
 ./app/make-release.sh
@@ -137,13 +140,12 @@ minisign secret key.
 
 ## Still operator-gated
 
-- Signing `0.1.1` with the production minisign key and publishing its
-  artifacts plus `latest.json`. The HTTPS endpoint, public key and hosting
-  are in place; the artifacts are built but unsigned.
-- A full desktop-VM pass on 22.04/24.04. Clean LXD containers have passed
-  real `apt` install, launch under Xvfb, upgrade and remove, plus a
-  500-submit sidecar run on each image; the full desktop VM is still the
-  closest match to a normal user session.
+- Future release signing and version bumps. `0.1.1` is signed and published;
+  every subsequent release needs the offline key again.
+- A full desktop-VM pass on 22.04/24.04 is optional. Clean LXD containers
+  have passed real `apt` install, launch under Xvfb, upgrade and remove,
+  plus a 500-submit sidecar run on each image, and the production updater
+  drill installed `0.1.1` in place.
 - Building on an Ubuntu 22.04 baseline if the cosmetic weak-GLIBC warning in
   the 24.04-built GPU sidecar is not acceptable.
 - A clean-VM launch test with no Rust/Node toolchain and no admin prompt.
