@@ -22,16 +22,36 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "endpoints": [],
+      "dangerousInsecureTransportProtocol": false,
+      "allowDowngrades": false,
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["deb", "appimage"],
     "category": "Utility",
     "shortDescription": "Mine to your own HashHard payout address",
     "longDescription": "A thin Linux desktop shell around the HashHard miner. It stores public payout/device settings only; it never holds keys, signs transactions, or moves funds.",
-    "resources": {
-      "bin/hashhard-miner": "bin/hashhard-miner",
-      "bin/hashhard-miner-cpu": "bin/hashhard-miner-cpu",
-      "bin/sidecar-manifest.json": "bin/sidecar-manifest.json"
+    "linux": {
+      "appimage": {
+        "files": {
+          "/usr/share/hashhard-miner/bin/hashhard-miner": "bin/hashhard-miner",
+          "/usr/share/hashhard-miner/bin/hashhard-miner-cpu": "bin/hashhard-miner-cpu",
+          "/usr/share/hashhard-miner/bin/sidecar-manifest.json": "bin/sidecar-manifest.json"
+        }
+      },
+      "deb": {
+        "files": {
+          "/usr/share/hashhard-miner/bin/hashhard-miner": "bin/hashhard-miner",
+          "/usr/share/hashhard-miner/bin/hashhard-miner-cpu": "bin/hashhard-miner-cpu",
+          "/usr/share/hashhard-miner/bin/sidecar-manifest.json": "bin/sidecar-manifest.json"
+        }
+      }
     },
     "icon": [
       "icons/32x32.png",

@@ -15,6 +15,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Manager, State};
 
+pub mod updater_flow;
+
 /// Every command exposed to the webview. Keep this list in sync with the
 /// `generate_handler!` list below; Tauri commands are not ACL-checked by
 /// default, so the app surface stays deliberately small.
@@ -29,6 +31,8 @@ pub const COMMANDS: &[&str] = &[
     "drain_events",
     "run_tool",
     "export_logs",
+    "check_updates",
+    "install_update",
 ];
 
 struct AppState {
@@ -46,6 +50,19 @@ struct AppState {
 
 fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
     m.lock().map_err(|_| "app state is poisoned".to_string())
+}
+
+/// Bundled sidecars live under `<prefix>/share/hashhard-miner/bin` in both the
+/// `.deb` and AppImage. The resource-dir layout is kept as a fallback.
+fn bundled_sidecar_dir(resource_dir: &Path) -> Option<PathBuf> {
+    let share = resource_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(|prefix| prefix.join("share/hashhard-miner/bin"));
+    share
+        .into_iter()
+        .chain(std::iter::once(resource_dir.join("bin")))
+        .find(|dir| dir.join("hashhard-miner").is_file())
 }
 
 fn resolve_binary() -> Option<PathBuf> {
@@ -297,6 +314,7 @@ pub fn run() {
         ),
     };
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
@@ -309,12 +327,12 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            // Bundled layout: <resource_dir>/bin/hashhard-miner and
-            // <resource_dir>/bin/sidecar-manifest.json.
+            // Bundled layout: <prefix>/share/hashhard-miner/bin/{hashhard-miner,
+            // sidecar-manifest.json}. Keep the old resource-dir/bin fallback.
             if let Ok(res) = app.path().resource_dir() {
-                let state = app.state::<AppState>();
-                let sidecar = res.join("bin/hashhard-miner");
-                if sidecar.is_file() {
+                if let Some(dir) = bundled_sidecar_dir(&res) {
+                    let state = app.state::<AppState>();
+                    let sidecar = dir.join("hashhard-miner");
                     let mut slot = state
                         .binary
                         .lock()
@@ -322,21 +340,23 @@ pub fn run() {
                     if slot.is_none() {
                         *slot = Some(sidecar);
                     }
-                }
-                let manifest = res.join("bin/sidecar-manifest.json");
-                // A dev override points at a different binary than the
-                // bundle manifest pins; do not apply the bundle pin to it.
-                let env_override = std::env::var_os("HASHHARD_MINER_BIN").is_some();
-                if !env_override {
-                    if let Ok(text) = std::fs::read_to_string(&manifest) {
-                        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                            if let Some(hash) = v["gpu"]["sha256"].as_str() {
-                                let mut pin = state
-                                    .pin
-                                    .lock()
-                                    .map_err(|_| "app state is poisoned".to_string())?;
-                                if pin.is_none() {
-                                    *pin = Some(hash.to_string());
+                    drop(slot);
+
+                    let manifest = dir.join("sidecar-manifest.json");
+                    // A dev override points at a different binary than the
+                    // bundle manifest pins; do not apply the bundle pin to it.
+                    let env_override = std::env::var_os("HASHHARD_MINER_BIN").is_some();
+                    if !env_override {
+                        if let Ok(text) = std::fs::read_to_string(&manifest) {
+                            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                                if let Some(hash) = v["gpu"]["sha256"].as_str() {
+                                    let mut pin = state
+                                        .pin
+                                        .lock()
+                                        .map_err(|_| "app state is poisoned".to_string())?;
+                                    if pin.is_none() {
+                                        *pin = Some(hash.to_string());
+                                    }
                                 }
                             }
                         }
@@ -356,6 +376,8 @@ pub fn run() {
             drain_events,
             run_tool,
             export_logs,
+            check_updates,
+            install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the HashHard Miner app");
@@ -369,6 +391,58 @@ pub fn run() {
             };
         }
     });
+}
+
+/// Runtime environment override first, then a value baked in at release-build
+/// time. Release builds pass these to `cargo build`; desktop launchers have no
+/// environment of their own.
+fn update_setting(name: &str, baked: Option<&'static str>) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            baked
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+        })
+}
+
+/// The Tauri plugin expects base64 of the whole minisign public-key file.
+/// Accept the raw file text too, so a release build can pass either form.
+fn normalize_pubkey(pubkey: String) -> String {
+    use base64::Engine as _;
+    if pubkey.contains('\n') {
+        base64::engine::general_purpose::STANDARD.encode(pubkey.as_bytes())
+    } else {
+        pubkey
+    }
+}
+
+fn update_settings() -> Result<(String, String), String> {
+    let endpoint = update_setting(
+        "HASHHARD_UPDATE_ENDPOINT",
+        option_env!("HASHHARD_UPDATE_ENDPOINT"),
+    )
+    .ok_or_else(|| "updates are not configured (HASHHARD_UPDATE_ENDPOINT)".to_string())?;
+    hashhard_miner_app_core::updater::validate_https(&endpoint).map_err(|e| e.to_string())?;
+    let pubkey = update_setting(
+        "HASHHARD_UPDATER_PUBKEY",
+        option_env!("HASHHARD_UPDATER_PUBKEY"),
+    )
+    .ok_or_else(|| "updates are not configured (HASHHARD_UPDATER_PUBKEY)".to_string())?;
+    Ok((endpoint, normalize_pubkey(pubkey)))
+}
+
+#[tauri::command]
+async fn check_updates(app: tauri::AppHandle) -> Result<Option<updater_flow::UpdateInfo>, String> {
+    let (endpoint, pubkey) = update_settings()?;
+    updater_flow::check_with(&app, &endpoint, &pubkey).await
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
+    let (endpoint, pubkey) = update_settings()?;
+    updater_flow::install_default(&app, &endpoint, &pubkey).await
 }
 
 #[cfg(test)]
@@ -391,7 +465,45 @@ mod tests {
         for c in COMMANDS {
             assert!(seen.insert(*c), "duplicate command {c}");
         }
-        assert_eq!(seen.len(), 10);
+        assert_eq!(seen.len(), 12);
+    }
+
+    #[test]
+    fn sidecar_dir_prefers_the_share_layout() {
+        let base = std::env::temp_dir().join(format!("hh-sidecar-dir-{}", std::process::id()));
+        let res = base.join("usr/lib/HashHard Miner");
+        let share = base.join("usr/share/hashhard-miner/bin");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::create_dir_all(&share).unwrap();
+        assert_eq!(bundled_sidecar_dir(&res), None);
+
+        std::fs::write(share.join("hashhard-miner"), b"share").unwrap();
+        assert_eq!(bundled_sidecar_dir(&res).as_deref(), Some(share.as_path()));
+
+        std::fs::create_dir_all(res.join("bin")).unwrap();
+        std::fs::write(res.join("bin/hashhard-miner"), b"resource").unwrap();
+        assert_eq!(bundled_sidecar_dir(&res).as_deref(), Some(share.as_path()));
+
+        std::fs::remove_file(share.join("hashhard-miner")).unwrap();
+        assert_eq!(
+            bundled_sidecar_dir(&res).as_deref(),
+            Some(res.join("bin").as_path())
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn raw_minisign_public_keys_are_base64_wrapped_for_the_plugin() {
+        use base64::Engine as _;
+        let raw = "untrusted comment: test public key\nRWQtestkeymaterial\n";
+        let wrapped = normalize_pubkey(raw.to_string());
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(&wrapped)
+                .unwrap(),
+            raw.as_bytes()
+        );
+        assert_eq!(normalize_pubkey("YWJj".to_string()), "YWJj");
     }
 
     #[test]

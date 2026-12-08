@@ -47,6 +47,15 @@ fn a_newer_https_manifest_is_accepted_and_the_test_signature_verifies() {
 }
 
 #[test]
+fn tauri_style_base64_signed_fields_are_accepted() {
+    use base64::Engine as _;
+    let pubkey_text = format!("untrusted comment: test public key\n{PUBKEY}\n");
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(pubkey_text);
+    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(SIGNATURE);
+    verify_artifact(ARTIFACT, &sig_b64, Some(SHA256), &key_b64).expect("tauri-format signature");
+}
+
+#[test]
 fn same_version_and_a_downgrade_are_refused() {
     for (current, offered) in [("0.1.0", "0.1.0"), ("0.2.0", "0.1.9")] {
         let text = manifest(

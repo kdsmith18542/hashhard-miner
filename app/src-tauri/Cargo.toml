@@ -19,6 +19,11 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 tauri = { version = "2.11.1", features = [] }
+tauri-plugin-updater = "2.14.0"
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hashhard-miner-app-core = { path = "../core" }
+
+[dev-dependencies]
+tauri = { version = "2.13.0", features = ["test"] }

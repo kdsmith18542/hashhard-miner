@@ -39,22 +39,26 @@ Profiles contain public pool/login/device settings only. The pool password
 is entered at start time and is **not persisted**.
 
 `HASHHARD_MINER_SHA256` optionally pins the exact sidecar SHA-256. When set,
-a mismatch refuses to start the miner. Packaging (T3) will replace this
-development path with the bundled sidecar and a signed updater.
+a mismatch refuses to start the miner. Packages use the bundled sidecar and
+`sidecar-manifest.json` instead of the development path.
 
-## Packaging (T3 start)
+## Packaging (T3)
 
 ```sh
 ./app/make-release.sh              # deb + AppImage + SHA256SUMS
-MINISIGN_SECRET_KEY=/offline/key ./app/make-release.sh --no-build
+MINISIGN_SECRET_KEY=/offline/key HASHHARD_UPDATE_BASE_URL=https://updates.example/hashhard \
+  ./app/make-release.sh --no-build
 ```
 
 Packages carry both `hashhard-miner` and `hashhard-miner-cpu` under
-`usr/lib/HashHard Miner/bin`, plus `sidecar-manifest.json`. The shell
-resolves that resource directory at startup and verifies the GPU sidecar
-against the manifest before starting it. See [`RELEASE.md`](RELEASE.md)
-and [`WALKTHROUGH-T3.md`](WALKTHROUGH-T3.md) for signing and the remaining
-install/updater work.
+`usr/share/hashhard-miner/bin`, plus `sidecar-manifest.json`. The shell
+resolves that directory at startup and verifies the GPU sidecar against the
+manifest before starting it. The sidecars are deliberately outside the Tauri
+resource dir so AppImage tooling cannot rewrite them after the manifest is
+hashed. Signed builds also produce
+per-artifact minisign signatures and `latest.json` for the Tauri updater;
+the UI exposes Check for updates / Install update. See
+[`RELEASE.md`](RELEASE.md) and [`WALKTHROUGH-T3.md`](WALKTHROUGH-T3.md).
 
 ## Tests
 
@@ -73,16 +77,19 @@ The Tauri package build script requires the staged sidecars; run
 `./app/build-sidecars.sh` once before `cargo test --manifest-path
 app/src-tauri/Cargo.toml` in a fresh checkout.
 
-The updater policy tests use a throwaway minisign key fixture:
+The updater tests use a throwaway minisign key fixture. The core suite covers
+the policy; the Tauri suite drives the real updater plugin against a local
+fixture server and a temp AppImage target:
 
 ```sh
 cargo test -p hashhard-miner-app-core --test updater
+cargo test --manifest-path app/src-tauri/Cargo.toml --test updater_flow
 ```
 
 ## Security boundary
 
-- No `shell`, `open`, `fs` or updater plugin is installed. Only
-  `core:default` is permitted.
+- No `shell`, `open` or `fs` plugin is installed; only the updater plugin is
+  registered, and only `core:default` is permitted.
 - The miner path is resolved once; argv is built from a validated profile
   and passed directly to `Command`, never through a shell.
 - On Linux the child gets `PR_SET_PDEATHSIG(SIGTERM)` and its own process

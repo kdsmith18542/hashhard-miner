@@ -204,6 +204,44 @@ document.getElementById("export").addEventListener("click", async () => {
   } catch (err) { append(`export failed: ${err}`, "tool-line"); }
 });
 
+document.getElementById("update-check").addEventListener("click", async () => {
+  const hint = document.getElementById("update-hint");
+  const install = document.getElementById("update-install");
+  install.hidden = true;
+  hint.textContent = "checking…";
+  try {
+    const u = await invoke("check_updates");
+    if (!u) {
+      hint.textContent = "up to date";
+      append("no newer version available");
+      return;
+    }
+    hint.textContent = `available: ${u.version}`;
+    install.hidden = false;
+    append(`update available: ${u.version} (running ${u.current_version})`);
+    if (u.notes) append(u.notes);
+  } catch (err) {
+    hint.textContent = "check unavailable";
+    append(`update check failed: ${err}`, "tool-line");
+  }
+});
+
+document.getElementById("update-install").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const hint = document.getElementById("update-hint");
+  btn.disabled = true;
+  try {
+    const version = await invoke("install_update");
+    btn.hidden = true;
+    hint.textContent = `installed ${version}; restart to use it`;
+    append(`update ${version} installed. Restart the app to run it.`);
+  } catch (err) {
+    append(`update install failed: ${err}`, "tool-line");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 if (!invoke) {
   append("This page must run inside the HashHard Miner desktop app.", "tool-line");
 } else {

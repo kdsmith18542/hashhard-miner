@@ -1,56 +1,118 @@
 # T3 packaging walkthrough — 2026-12-08
 
 Local Linux build of the Tauri `.deb` and `.AppImage`, with both miner
-sidecars and the sidecar SHA-256 manifest.
+sidecars, the sidecar SHA-256 manifest, signed update artifacts and a
+throwaway-root install drill.
 
 ```text
-hashhard-miner-app_0.1.0_amd64.deb       4.1 MiB
-hashhard-miner-app_0.1.0_amd64.AppImage 81 MiB
+hashhard-miner-app_0.1.0_amd64.deb       5.7 MiB
+hashhard-miner-app_0.1.0_amd64.AppImage  82 MiB
 ```
 
-`dpkg-deb -c` / AppImage extraction both contain:
+`dpkg-deb -c` and AppImage extraction both contain:
 
 ```text
 usr/bin/hashhard-miner-app
-usr/lib/HashHard Miner/bin/hashhard-miner
-usr/lib/HashHard Miner/bin/hashhard-miner-cpu
-usr/lib/HashHard Miner/bin/sidecar-manifest.json
+usr/share/hashhard-miner/bin/hashhard-miner
+usr/share/hashhard-miner/bin/hashhard-miner-cpu
+usr/share/hashhard-miner/bin/sidecar-manifest.json
 ```
 
-The extracted `.deb` was launched without `HASHHARD_MINER_BIN`. It resolved
-the bundled sidecar at `usr/lib/HashHard Miner/bin/hashhard-miner`, loaded
-the manifest pin, connected to the in-process mock pool, and submitted
-shares. Closing the window killed the sidecar: the PID briefly appeared as
-a zombie while the app reaped it, then disappeared. No live orphan.
+The sidecars live outside Tauri's resource dir (`usr/lib/HashHard Miner`)
+on purpose: `linuxdeploy` rewrites the ELF rpath of every binary under
+`usr/lib`, which changes its SHA-256 after `sidecar-manifest.json` was
+generated. The AppImage copy matched the manifest after the move; the
+`.deb` copy matched before and after.
 
-`app/make-release.sh --no-build` with a temporary minisign key produced
-`SHA256SUMS.minisig`; `minisign -Vm` and `sha256sum -c` both passed. The
-test key was outside the repo and is not part of the release.
+The AppImage was launched with a scratch `XDG_CONFIG_HOME` and
+`APPIMAGE_EXTRACT_AND_RUN=1`, without `HASHHARD_MINER_BIN`. The process list
+showed the sidecar running from
+`…/usr/share/hashhard-miner/bin/hashhard-miner`, so the manifest pin passed
+at the new path. Its mock pool received continuous accepted submits. Closing
+the window left no app or miner process behind.
 
-## Updater policy tests
+The `.deb` installs the same files at `/usr/share/hashhard-miner/bin`; the
+package drill below checks their presence and removal. T2's lifecycle
+walkthrough already covered the dev-build start/stop/close path.
 
-`app/core/tests/updater.rs` signs a fixture artifact with a throwaway
-minisign key. The suite passes for:
+## Update policy and plugin tests
 
-- valid newer HTTPS manifest + matching minisign signature,
-- same-version and older-version refusal,
-- HTTP URL and embedded-credential refusal,
-- missing-platform refusal,
-- tampered artifact and wrong SHA-256 refusal,
-- offline fetch returning an error without changing the current version.
+`app/core/tests/updater.rs` covers the policy: HTTPS-only manifest and
+artifact URLs, semver downgrade refusal, minisign verification, SHA-256
+checks, missing-platform refusal and an offline error that leaves the
+current version intact.
+
+`app/src-tauri/tests/updater_flow.rs` drives the real Tauri updater plugin
+through a local fixture server with a throwaway minisign key and a temp
+AppImage target. The suite passes for:
+
+- newer signed manifest accepted, older version refused
+  (`allowDowngrades = false`),
+- a manifest that relabels an artifact signed for `0.2.0` as `0.3.0`
+  refused (`requireSignedVersion = true`),
+- a signature with no `version:` trusted-comment field refused,
+- artifact download, signature verification and in-place AppImage write,
+- offline endpoint returning an error without touching the target binary.
 
 ```text
-cargo test -p hashhard-miner-app-core --test updater
+cargo test --manifest-path app/src-tauri/Cargo.toml --test updater_flow
 test result: ok. 5 passed; 0 failed
 ```
 
-The Tauri updater plugin/installer itself is not wired; this is the policy
-and verification core it will call.
+The test endpoint is HTTP only because it is a debug build. The production
+`check_updates` command validates the endpoint with app-core's HTTPS-only
+rule before the plugin makes a request.
+
+## Signed update artifacts
+
+`app/make-release.sh` was run with a temporary minisign key and
+`HASHHARD_UPDATE_BASE_URL=https://updates.example.invalid/hashhard-miner-app`.
+It signed each artifact and wrote:
+
+```text
+hashhard-miner-app_0.1.0_amd64.AppImage.minisig
+hashhard-miner-app_0.1.0_amd64.deb.minisig
+SHA256SUMS.minisig
+latest.json
+```
+
+Each artifact signature's trusted comment contains
+`timestamp:<unix>  file:<name>  version:0.1.0`. `minisign -Vm` passed for
+both artifacts and `SHA256SUMS`; `sha256sum -c SHA256SUMS` passed.
+`latest.json` has `linux-x86_64-appimage`, `linux-x86_64-deb` and a generic
+`linux-x86_64` (AppImage) entry, each with the base64 signature Tauri
+expects. The throwaway key is outside the repo and is not part of a release.
+
+## dpkg install / upgrade / remove drill
+
+The host has no sudo password, so the drill used a throwaway dpkg root as
+fake root:
+
+```sh
+unshare -Ur dpkg --root=/tmp/opencode/dpkg-drill/root \
+  --admindir=/tmp/opencode/dpkg-drill/root/var/lib/dpkg \
+  --instdir=/tmp/opencode/dpkg-drill/root \
+  --log=/tmp/opencode/dpkg-drill/root/var/log/dpkg.log \
+  --force-depends -i <package.deb>
+```
+
+The package was installed as `0.1.0`, upgraded to a repacked `0.1.0+drill1`
+(`dpkg-deb --root-owner-group`), then removed. `dpkg-query` reported the
+expected versions before and after the upgrade, and the shell binary plus
+both sidecars were gone after removal. `--force-depends` only skips the
+WebKitGTK/GTK dependencies, which are not installed inside the empty root.
+
+```text
+hash-hard-miner 0.1.0
+hash-hard-miner 0.1.0+drill1
+PASS: install 0.1.0 -> upgrade 0.1.0+drill1 -> remove
+```
 
 ## Still to do for T3 acceptance
 
-- A real `dpkg -i` / upgrade / `dpkg -r` test on Ubuntu 22.04 and 24.04.
-- Operator minisign/GPG key and published public key.
-- Tauri updater public key, signed HTTPS manifest, downgrade refusal and
-  offline-update test. The updater is not wired yet.
+- Real system-wide install / upgrade / uninstall on clean Ubuntu 22.04 and
+  24.04 VMs (the local drill covers package mechanics only).
+- Operator minisign/GPG key, production updater public key and HTTPS
+  endpoint; publish `latest.json` and signed artifacts there.
 - Release CI with the operator signing environment.
+- Windows packaging and Authenticode.

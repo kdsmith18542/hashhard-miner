@@ -4,8 +4,10 @@
 //! or a non-HTTPS artifact, and verifies the artifact with the pinned
 //! minisign public key before handing it to an installer. This module is
 //! deliberately headless so the policy is testable without a network or a
-//! GUI. Actual installation is T3's remaining signed-updater work.
+//! GUI. The Tauri shell uses these rules alongside the updater plugin for
+//! installation; this module itself never writes to disk or the network.
 
+use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use serde::Deserialize;
@@ -180,13 +182,44 @@ pub fn verify_artifact(
             ));
         }
     }
-    let public_key = PublicKey::from_base64(public_key_b64)
-        .map_err(|e| UpdateError::Signature(format!("public key: {e}")))?;
-    let sig = Signature::decode(signature)
-        .map_err(|e| UpdateError::Signature(format!("signature: {e}")))?;
+    let public_key = decode_public_key(public_key_b64)?;
+    let sig = decode_signature(signature)?;
     public_key
         .verify(bytes, &sig, false)
         .map_err(|e| UpdateError::Signature(e.to_string()))
+}
+
+/// Accept either the full `minisign.pub` text or the base64-of-full-file
+/// form Tauri's updater config uses.
+fn decode_public_key(input: &str) -> Result<PublicKey, UpdateError> {
+    if input.contains('\n') {
+        return PublicKey::decode(input)
+            .map_err(|e| UpdateError::Signature(format!("public key: {e}")));
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(input.trim())
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    if let Some(text) = decoded.filter(|t| t.contains('\n')) {
+        return PublicKey::decode(&text)
+            .map_err(|e| UpdateError::Signature(format!("public key: {e}")));
+    }
+    PublicKey::from_base64(input).map_err(|e| UpdateError::Signature(format!("public key: {e}")))
+}
+
+/// Accept full `.minisig` text or the base64-of-full-file form used in the
+/// Tauri updater manifest's `signature` field.
+fn decode_signature(input: &str) -> Result<Signature, UpdateError> {
+    if input.contains('\n') {
+        return Signature::decode(input)
+            .map_err(|e| UpdateError::Signature(format!("signature: {e}")));
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(input.trim())
+        .map_err(|e| UpdateError::Signature(format!("signature base64: {e}")))?;
+    let text = String::from_utf8(decoded)
+        .map_err(|e| UpdateError::Signature(format!("signature text: {e}")))?;
+    Signature::decode(&text).map_err(|e| UpdateError::Signature(format!("signature: {e}")))
 }
 
 pub fn verify_artifact_file(

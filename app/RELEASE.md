@@ -9,8 +9,10 @@ gitignored `app/dist/`.
 # Unsigned local build:
 ./app/make-release.sh
 
-# Sign with the operator key (never commit this file):
-MINISIGN_SECRET_KEY=/secure/offline/minisign.key ./app/make-release.sh --no-build
+# Sign artifacts and write the updater manifest (never commit the key):
+MINISIGN_SECRET_KEY=/secure/offline/minisign.key \
+HASHHARD_UPDATE_BASE_URL=https://updates.example/hashhard \
+./app/make-release.sh --no-build
 
 # Verify:
 minisign -Vm app/dist/SHA256SUMS -p /secure/published/minisign.pub
@@ -23,12 +25,14 @@ minisign/GPG key and the updater public key.
 ## What the packages contain
 
 - `usr/bin/hashhard-miner-app` — Tauri shell.
-- `usr/lib/HashHard Miner/bin/hashhard-miner` — GPU+CPU sidecar.
-- `usr/lib/HashHard Miner/bin/hashhard-miner-cpu` — CPU-only sidecar.
-- `usr/lib/HashHard Miner/bin/sidecar-manifest.json` — SHA-256 pins for both
-  sidecars; the shell verifies the GPU sidecar before start when the bundled
-  manifest is present.
-- The AppImage carries the same tree under `usr/lib/HashHard Miner/`.
+- `usr/share/hashhard-miner/bin/hashhard-miner` — GPU+CPU sidecar.
+- `usr/share/hashhard-miner/bin/hashhard-miner-cpu` — CPU-only sidecar.
+- `usr/share/hashhard-miner/bin/sidecar-manifest.json` — SHA-256 pins for
+  both sidecars; the shell verifies the GPU sidecar before start when the
+  bundled manifest is present.
+- The AppImage carries the same tree under `<AppDir>/usr/share/`. Keeping the
+  sidecars out of Tauri's resource dir prevents `linuxdeploy` from rewriting
+  their ELF rpaths after `sidecar-manifest.json` is generated.
 
 The `.deb` depends on `libwebkit2gtk-4.1-0` and `libgtk-3-0`.
 
@@ -50,9 +54,47 @@ secret key is not in the repository. The test proves a valid newer update,
 tamper refusal, wrong-hash refusal, HTTP refusal, missing-platform refusal,
 same-version/downgrade refusal, and offline behaviour.
 
-The actual Tauri updater plugin/installer is **not** wired yet. A future
-signed update channel must use the operator's public key and an HTTPS
-manifest endpoint; do not publish one before that ticket is complete.
+## Tauri updater plugin/installer
+
+`app/src-tauri/src/updater_flow.rs` bridges the real Tauri updater plugin to
+the tested app-core policy. The UI exposes **Check for updates** and
+**Install update** through the `check_updates` / `install_update` commands.
+
+- The plugin config sets `allowDowngrades = false` and
+  `requireSignedVersion = true`. The latter checks the `version:` field in the
+  minisign trusted comment against the manifest version, so a tampered
+  manifest cannot relabel an older signed artifact as a newer release.
+- `HASHHARD_UPDATE_ENDPOINT` must be `https://`; `check_updates` rejects
+  anything else before the plugin makes a request.
+- Release builds bake in the endpoint and public key:
+
+  ```sh
+  HASHHARD_UPDATE_ENDPOINT=https://updates.example/hashhard/latest.json \
+  HASHHARD_UPDATER_PUBKEY="$(base64 -w0 /offline/minisign.pub)" \
+  MINISIGN_SECRET_KEY=/offline/minisign.key \
+  HASHHARD_UPDATE_BASE_URL=https://updates.example/hashhard \
+  ./app/make-release.sh
+  ```
+
+  The environment variables still override the baked values at runtime,
+  which is useful for internal testing. `HASHHARD_UPDATER_PUBKEY` accepts the
+  full minisign public-key text or its base64 form.
+- With `MINISIGN_SECRET_KEY` set, `make-release.sh` signs each artifact. The
+  trusted comment is `timestamp:<unix>\tfile:<name>\tversion:<version>`.
+  With `HASHHARD_UPDATE_BASE_URL` also set, it writes `latest.json` with
+  `linux-x86_64-appimage`, `linux-x86_64-deb`, and a generic
+  `linux-x86_64` (AppImage) entry. Publish the manifest and both artifacts
+  under the same HTTPS base.
+- In-place self-update is supported for the AppImage. A `.deb` install routes
+  through `dpkg -i`, so it needs package-manager privileges; distro-managed
+  installs should normally be upgraded through the package manager.
+
+`app/src-tauri/tests/updater_flow.rs` drives the real plugin against a local
+fixture server with a throwaway key and a temp AppImage target. It covers
+newer-version acceptance, downgrade refusal, signed-version mismatch refusal,
+missing-version refusal, download + signature verification + in-place write,
+and offline failure without touching the current binary. The local endpoint
+is HTTP only in the debug test; production commands enforce HTTPS.
 
 ## CI
 
@@ -65,6 +107,9 @@ minisign secret key.
 ## Still operator-gated
 
 - The minisign/GPG secret key and an offline signing environment.
-- The Tauri updater public key, HTTPS manifest URL, and installer wiring.
-- Install / upgrade / uninstall tests on Ubuntu 22.04 and 24.04.
+- The production updater public key and HTTPS endpoint, plus publishing
+  `latest.json` and the signed artifacts at that endpoint.
+- Real system-wide install / upgrade / uninstall tests on clean Ubuntu 22.04
+  and 24.04 VMs (the local `unshare -Ur` + `dpkg --root` drill covers package
+  mechanics only).
 - A clean-VM launch test with no Rust/Node toolchain and no admin prompt.
