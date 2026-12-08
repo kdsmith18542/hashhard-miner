@@ -108,10 +108,33 @@ hash-hard-miner 0.1.0+drill1
 PASS: install 0.1.0 -> upgrade 0.1.0+drill1 -> remove
 ```
 
+## Clean Ubuntu 22.04 / 24.04 install drill
+
+The dedicated server ran disposable LXD containers (`ubuntu:22.04` and
+`ubuntu:24.04`, host kernel 7.0). In each clean userspace:
+
+- `apt-get install /tmp/hashhard-miner-app_0.1.0_amd64.deb` resolved
+  WebKitGTK/GTK from the Ubuntu archive, installed `hash-hard-miner 0.1.0`,
+  and both sidecar hashes matched the bundled manifest.
+- The installed `/usr/bin/hashhard-miner-app` opened a 1040x720 window under
+  Xvfb and exited when killed.
+- `apt-get install ..._0.1.0+drill1_amd64.deb` upgraded the package;
+  `dpkg-query` reported `0.1.0+drill1`.
+- `apt-get remove hash-hard-miner` removed the package, and both
+  `/usr/bin/hashhard-miner-app` and `/usr/share/hashhard-miner` were gone.
+
+The GPU+CPU sidecar was also run in CPU mode against the mock pool on both
+images: 500 accepted submits on 22.04 and 515 on 24.04. On 22.04 the GPU
+binary prints a weak `GLIBC_2.39` warning for `pidfd_getpid` /
+`pidfd_spawnp`; those symbols are optional fallbacks, and mining continued
+normally. Building on a 22.04 baseline would remove that cosmetic warning.
+
 ## Still to do for T3 acceptance
 
-- Real system-wide install / upgrade / uninstall on clean Ubuntu 22.04 and
-  24.04 VMs (the local drill covers package mechanics only).
+- A full desktop-VM pass on 22.04/24.04; the clean-container drill above
+  covers package install, launch, upgrade, remove and sidecar execution.
+- Build on an Ubuntu 22.04 baseline to remove the cosmetic weak-GLIBC
+  warning (or confirm it is acceptable for the supported range).
 - Operator minisign/GPG key, production updater public key and HTTPS
   endpoint; publish `latest.json` and signed artifacts there.
 - Release CI with the operator signing environment.

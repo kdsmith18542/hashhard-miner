@@ -109,7 +109,10 @@ minisign secret key.
 - The minisign/GPG secret key and an offline signing environment.
 - The production updater public key and HTTPS endpoint, plus publishing
   `latest.json` and the signed artifacts at that endpoint.
-- Real system-wide install / upgrade / uninstall tests on clean Ubuntu 22.04
-  and 24.04 VMs (the local `unshare -Ur` + `dpkg --root` drill covers package
-  mechanics only).
+- A full desktop-VM pass on 22.04/24.04. Clean LXD containers have passed
+  real `apt` install, launch under Xvfb, upgrade and remove, plus a
+  500-submit sidecar run on each image; the full desktop VM is still the
+  closest match to a normal user session.
+- Building on an Ubuntu 22.04 baseline if the cosmetic weak-GLIBC warning in
+  the 24.04-built GPU sidecar is not acceptable.
 - A clean-VM launch test with no Rust/Node toolchain and no admin prompt.
