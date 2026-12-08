@@ -52,8 +52,12 @@ MINISIGN_SECRET_KEY=/offline/key HASHHARD_UPDATE_BASE_URL=https://updates.exampl
 
 Packages carry both `hashhard-miner` and `hashhard-miner-cpu` under
 `usr/share/hashhard-miner/bin`, plus `sidecar-manifest.json`. The shell
-resolves that directory at startup and verifies the GPU sidecar against the
-manifest before starting it. The sidecars are deliberately outside the Tauri
+resolves that directory at startup and verifies each sidecar against its
+manifest pin before starting it. Profiles that mine on a GPU (or name a
+device), and the device list, run `hashhard-miner`, which needs the OpenCL
+loader `libOpenCL.so.1` (the `.deb` depends on `ocl-icd-libopencl1`; AppImage
+users install it themselves). CPU-only profiles run `hashhard-miner-cpu`,
+which needs no OpenCL. The sidecars are deliberately outside the Tauri
 resource dir so AppImage tooling cannot rewrite them after the manifest is
 hashed. Signed builds also produce
 per-artifact minisign signatures and `latest.json` for the Tauri updater;

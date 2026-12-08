@@ -142,7 +142,7 @@ impl Supervisor {
     }
 
     /// Stop the child: SIGTERM, up to three seconds, then SIGKILL. Reader
-    /// threads are joined after the pipes close.
+    /// threads are joined after the pipes close, for at most about a second.
     pub fn stop(&mut self) -> Result<(), String> {
         if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
             self.join_readers();
@@ -172,12 +172,22 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Join the pipe readers, waiting at most about a second in total. A
+    /// detached descendant can hold the pipes open after the sidecar is
+    /// gone; its readers are then left to finish on their own (they end at
+    /// EOF or when the event channel closes) instead of blocking stop.
     fn join_readers(&mut self) {
-        if let Some(h) = self.stdout.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.stderr.take() {
-            let _ = h.join();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for h in [self.stdout.take(), self.stderr.take()]
+            .into_iter()
+            .flatten()
+        {
+            while !h.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
     }
 }
@@ -349,6 +359,44 @@ mod tests {
         sup.stop().unwrap();
         assert!(!sup.is_running().unwrap());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_does_not_hang_on_a_detached_grandchild_holding_the_pipes() {
+        let dir = std::env::temp_dir().join(format!(
+            "hh-app-detach-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pidfile = dir.join("grandchild.pid");
+        // The sidecar leaves its own session (out of reach of the group
+        // kill) while still holding stdout/stderr, then exits.
+        let bin = script(
+            &dir,
+            &format!(
+                "setsid sh -c 'echo $$ > {}; exec sleep 30' &\nsleep 0.2",
+                pidfile.display()
+            ),
+        );
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut sup = Supervisor::spawn(&bin, &profile(), "x", None, tx).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        let t = Instant::now();
+        sup.stop().unwrap();
+        let took = t.elapsed();
+        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(took < Duration::from_secs(3), "stop blocked for {took:?}");
     }
 
     #[cfg(unix)]

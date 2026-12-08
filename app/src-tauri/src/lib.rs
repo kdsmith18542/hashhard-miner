@@ -42,10 +42,54 @@ struct AppState {
     pending: Arc<Mutex<VecDeque<Value>>>,
     /// Full session history for export (bounded).
     history: Arc<Mutex<VecDeque<Value>>>,
-    /// Resolved sidecar path, and the optional bundle SHA-256 pin. Both can
-    /// be filled from the bundle resource directory in `setup`.
+    /// Resolved GPU sidecar path, and the optional bundle SHA-256 pin. Both
+    /// can be filled from the bundle resource directory in `setup`.
     binary: Mutex<Option<PathBuf>>,
     pin: Mutex<Option<String>>,
+    /// The CPU-only build (no libOpenCL link) and its own pin, used for
+    /// profiles that do not mine on a GPU. Bundle only.
+    cpu_binary: Mutex<Option<PathBuf>>,
+    cpu_pin: Mutex<Option<String>>,
+    /// Serialises start/stop/restart so two clicks cannot leave two miners.
+    lifecycle: Mutex<()>,
+}
+
+type Sidecar = (PathBuf, Option<String>);
+
+/// Which sidecar runs a profile (or a utility `tool`): the GPU build for a
+/// profile that mines on a GPU and for listing OpenCL devices, otherwise
+/// the CPU-only build, which also runs where no OpenCL loader is installed.
+/// A workspace without the CPU build falls back to the one binary; a GPU
+/// profile never falls back to the CPU build.
+fn pick_sidecar(
+    profile: &Profile,
+    tool: Option<&str>,
+    gpu: Option<Sidecar>,
+    cpu: Option<Sidecar>,
+) -> Result<Sidecar, String> {
+    let wants_gpu = profile.gpu || !profile.devices.is_empty() || tool == Some("devices");
+    let missing =
+        || "miner sidecar not found (set HASHHARD_MINER_BIN or build the workspace)".to_string();
+    if wants_gpu {
+        gpu.ok_or_else(missing)
+    } else {
+        cpu.or(gpu).ok_or_else(missing)
+    }
+}
+
+/// The GPU and CPU sidecar pins from `sidecar-manifest.json`.
+fn manifest_pins(v: &Value) -> (Option<String>, Option<String>) {
+    let pin = |k: &str| v[k]["sha256"].as_str().map(ToString::to_string);
+    (pin("gpu"), pin("cpu"))
+}
+
+fn sidecar_for(state: &AppState, profile: &Profile, tool: Option<&str>) -> Result<Sidecar, String> {
+    // A pin that cannot be read is an error, never "unpinned".
+    let gpu_pin = lock(&state.pin)?.clone();
+    let cpu_pin = lock(&state.cpu_pin)?.clone();
+    let gpu = lock(&state.binary)?.clone().map(|b| (b, gpu_pin));
+    let cpu = lock(&state.cpu_binary)?.clone().map(|b| (b, cpu_pin));
+    pick_sidecar(profile, tool, gpu, cpu)
 }
 
 fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
@@ -89,13 +133,23 @@ fn log_value(event: SidecarEvent) -> Value {
     }
 }
 
+/// Stop the running miner, if any. Runs on a blocking thread: a stop can
+/// take seconds (SIGTERM grace), and the supervisor lock is not held while
+/// it waits, so status polls keep answering.
+fn stop_impl(state: &AppState) -> Result<(), String> {
+    let _serial = lock(&state.lifecycle)?;
+    let old = lock(&state.supervisor)?.take();
+    if let Some(mut sup) = old {
+        sup.stop()?;
+    }
+    Ok(())
+}
+
 fn start_impl(state: &AppState, profile: &Profile, pass: &str) -> Result<u32, String> {
-    let binary = lock(&state.binary)?.clone().ok_or_else(|| {
-        "miner sidecar not found (set HASHHARD_MINER_BIN or build the workspace)".to_string()
-    })?;
-    let pin = lock(&state.pin)?.clone();
-    let mut slot = lock(&state.supervisor)?;
-    if let Some(mut old) = slot.take() {
+    let _serial = lock(&state.lifecycle)?;
+    let (binary, pin) = sidecar_for(state, profile, None)?;
+    let old = lock(&state.supervisor)?.take();
+    if let Some(mut old) = old {
         old.stop()?;
     }
     let (tx, rx) = mpsc::channel();
@@ -120,8 +174,18 @@ fn start_impl(state: &AppState, profile: &Profile, pass: &str) -> Result<u32, St
             }
         }
     });
-    *slot = Some(sup);
+    *lock(&state.supervisor)? = Some(sup);
     Ok(pid)
+}
+
+/// Run a lifecycle step off the async runtime's worker threads.
+async fn blocking<T: Send + 'static>(
+    app: tauri::AppHandle,
+    f: impl FnOnce(&AppState) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppState>()))
+        .await
+        .map_err(|e| format!("miner task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -175,26 +239,22 @@ fn sidecar_status(state: State<'_, AppState>) -> Result<MinerStatus, String> {
 }
 
 #[tauri::command]
-fn start_miner(state: State<'_, AppState>, profile: Profile, pass: String) -> Result<u32, String> {
-    start_impl(&state, &profile, &pass)
+async fn start_miner(app: tauri::AppHandle, profile: Profile, pass: String) -> Result<u32, String> {
+    blocking(app, move |s| start_impl(s, &profile, &pass)).await
 }
 
 #[tauri::command]
-fn stop_miner(state: State<'_, AppState>) -> Result<(), String> {
-    let mut slot = lock(&state.supervisor)?;
-    if let Some(mut sup) = slot.take() {
-        sup.stop()?;
-    }
-    Ok(())
+async fn stop_miner(app: tauri::AppHandle) -> Result<(), String> {
+    blocking(app, stop_impl).await
 }
 
 #[tauri::command]
-fn restart_miner(
-    state: State<'_, AppState>,
+async fn restart_miner(
+    app: tauri::AppHandle,
     profile: Profile,
     pass: String,
 ) -> Result<u32, String> {
-    start_impl(&state, &profile, &pass)
+    blocking(app, move |s| start_impl(s, &profile, &pass)).await
 }
 
 #[tauri::command]
@@ -231,10 +291,7 @@ async fn run_tool(
     profile: Profile,
     tool: String,
 ) -> Result<ToolOutput, String> {
-    let binary = lock(&state.binary)?
-        .clone()
-        .ok_or_else(|| "miner sidecar not found".to_string())?;
-    let pin = lock(&state.pin)?.clone();
+    let (binary, pin) = sidecar_for(&state, &profile, Some(&tool))?;
     if let Some(pin) = pin.as_deref() {
         verify_sidecar(&binary, pin, None)?;
     }
@@ -312,6 +369,9 @@ pub fn run() {
                 .ok()
                 .filter(|s| !s.is_empty()),
         ),
+        cpu_binary: Mutex::new(None),
+        cpu_pin: Mutex::new(None),
+        lifecycle: Mutex::new(()),
     };
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -319,11 +379,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 let state = window.app_handle().state::<AppState>();
-                if let Ok(mut slot) = state.supervisor.lock() {
-                    if let Some(mut sup) = slot.take() {
-                        let _ = sup.stop();
-                    }
-                };
+                let _ = stop_impl(&state);
             }
         })
         .setup(|app| {
@@ -347,17 +403,23 @@ pub fn run() {
                     // bundle manifest pins; do not apply the bundle pin to it.
                     let env_override = std::env::var_os("HASHHARD_MINER_BIN").is_some();
                     if !env_override {
-                        if let Ok(text) = std::fs::read_to_string(&manifest) {
-                            if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                                if let Some(hash) = v["gpu"]["sha256"].as_str() {
-                                    let mut pin = state
-                                        .pin
-                                        .lock()
-                                        .map_err(|_| "app state is poisoned".to_string())?;
-                                    if pin.is_none() {
-                                        *pin = Some(hash.to_string());
-                                    }
-                                }
+                        let pins = std::fs::read_to_string(&manifest)
+                            .ok()
+                            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                            .map(|v| manifest_pins(&v))
+                            .unwrap_or_default();
+                        let mut pin = lock(&state.pin)?;
+                        if pin.is_none() {
+                            *pin = pins.0;
+                        }
+                        drop(pin);
+                        // The CPU build ships beside the GPU one; it is used
+                        // only with its own manifest pin.
+                        let cpu = dir.join("hashhard-miner-cpu");
+                        if cpu.is_file() {
+                            if let Some(cpu_pin) = pins.1 {
+                                *lock(&state.cpu_binary)? = Some(cpu);
+                                *lock(&state.cpu_pin)? = Some(cpu_pin);
                             }
                         }
                     }
@@ -384,11 +446,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             let state = app_handle.state::<AppState>();
-            if let Ok(mut slot) = state.supervisor.lock() {
-                if let Some(mut sup) = slot.take() {
-                    let _ = sup.stop();
-                }
-            };
+            let _ = stop_impl(&state);
         }
     });
 }
@@ -504,6 +562,69 @@ mod tests {
             raw.as_bytes()
         );
         assert_eq!(normalize_pubkey("YWJj".to_string()), "YWJj");
+    }
+
+    #[test]
+    fn cpu_only_profiles_run_the_cpu_sidecar_with_its_own_pin() {
+        let gpu = Some((PathBuf::from("/b/hashhard-miner"), Some("g".to_string())));
+        let cpu = Some((
+            PathBuf::from("/b/hashhard-miner-cpu"),
+            Some("c".to_string()),
+        ));
+        let mut p = profile();
+        p.cpu = true;
+        p.gpu = false;
+        p.devices.clear();
+        // CPU-only: the build that does not link libOpenCL, under its pin.
+        assert_eq!(
+            pick_sidecar(&p, None, gpu.clone(), cpu.clone()),
+            Ok(cpu.clone().unwrap())
+        );
+        assert_eq!(
+            pick_sidecar(&p, Some("kat"), gpu.clone(), cpu.clone()),
+            Ok(cpu.clone().unwrap())
+        );
+        // Listing OpenCL devices needs the GPU build.
+        assert_eq!(
+            pick_sidecar(&p, Some("devices"), gpu.clone(), cpu.clone()),
+            Ok(gpu.clone().unwrap())
+        );
+        // GPU enabled, or a device chosen: the GPU build.
+        p.gpu = true;
+        assert_eq!(
+            pick_sidecar(&p, None, gpu.clone(), cpu.clone()),
+            Ok(gpu.clone().unwrap())
+        );
+        p.gpu = false;
+        p.devices = vec!["0".into()];
+        assert_eq!(
+            pick_sidecar(&p, None, gpu.clone(), cpu.clone()),
+            Ok(gpu.clone().unwrap())
+        );
+        // Dev workspace with one binary: it serves both.
+        p.devices.clear();
+        assert_eq!(
+            pick_sidecar(&p, None, gpu.clone(), None),
+            Ok(gpu.clone().unwrap())
+        );
+        p.gpu = true;
+        assert!(
+            pick_sidecar(&p, None, None, cpu).is_err(),
+            "a GPU profile never falls back to the CPU build"
+        );
+    }
+
+    #[test]
+    fn the_bundle_manifest_pins_each_sidecar() {
+        let v = json!({"gpu": {"sha256": "aa"}, "cpu": {"sha256": "bb"}});
+        assert_eq!(
+            manifest_pins(&v),
+            (Some("aa".to_string()), Some("bb".to_string()))
+        );
+        assert_eq!(
+            manifest_pins(&json!({"gpu": {"sha256": "aa"}})),
+            (Some("aa".to_string()), None)
+        );
     }
 
     #[test]

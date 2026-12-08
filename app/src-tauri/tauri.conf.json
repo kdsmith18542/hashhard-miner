@@ -46,6 +46,7 @@
         }
       },
       "deb": {
+        "depends": ["ocl-icd-libopencl1"],
         "files": {
           "/usr/share/hashhard-miner/bin/hashhard-miner": "bin/hashhard-miner",
           "/usr/share/hashhard-miner/bin/hashhard-miner-cpu": "bin/hashhard-miner-cpu",
