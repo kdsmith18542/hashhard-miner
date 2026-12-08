@@ -52,7 +52,7 @@ jobs:
       - name: Tauri packages
         run: |
           cd app/src-tauri
-          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+          npx --yes @tauri-apps/cli@2.13.0 build --bundles deb,appimage
       - name: Release files (unsigned)
         run: ./app/make-release.sh --no-build
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

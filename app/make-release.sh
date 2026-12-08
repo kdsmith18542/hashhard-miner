@@ -22,7 +22,7 @@ if [ "${1:-}" != "--no-build" ]; then
     ./app/build-sidecars.sh
     (
         cd app/src-tauri
-        npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+        npx --yes @tauri-apps/cli@2.13.0 build --bundles deb,appimage
     )
 fi
 
