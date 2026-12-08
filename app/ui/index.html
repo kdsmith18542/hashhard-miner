@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HashHard Miner</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>HashHard Miner</h1>
+        <p class="muted">Mine to your own payout address. This app never holds keys or moves funds.</p>
+      </div>
+      <div id="sidecar" class="pill">checking sidecar…</div>
+    </header>
+
+    <main>
+      <aside>
+        <h2>Profiles</h2>
+        <div id="profiles" class="profile-list"></div>
+        <button id="new-profile" class="secondary">New profile</button>
+        <p class="hint">Profiles store public addresses and device settings only. The pool password is entered at start and is never saved.</p>
+      </aside>
+
+      <section class="panel">
+        <h2 id="form-title">New profile</h2>
+        <form id="profile-form">
+          <input type="hidden" id="profile-id" />
+          <label>Name <input id="profile-name" required maxlength="128" placeholder="Living room rig" /></label>
+          <label>Algorithm
+            <select id="profile-algo">
+              <option value="scrypt">Scrypt (Litecoin + AuxPoW children)</option>
+              <option value="luckyhash">LuckyHash (Lucky Lode + Trellis)</option>
+            </select>
+          </label>
+          <label>Pool(s), one per line <textarea id="profile-pools" rows="2" required placeholder="hashhard.cc:3345"></textarea></label>
+          <label>Payout login <input id="profile-user" required maxlength="512" placeholder="LTC_ADDR.rig or LUCKY.TRELLIS.rig" /></label>
+          <label>Pool password (runtime only) <input id="profile-pass" type="password" autocomplete="off" placeholder="x, d=65536, child addresses…" /></label>
+
+          <fieldset>
+            <legend>Devices</legend>
+            <label class="inline"><input type="checkbox" id="profile-cpu" checked /> CPU</label>
+            <label class="inline"><input type="checkbox" id="profile-gpu" /> GPU (OpenCL)</label>
+            <label>CPU threads <input id="profile-threads" type="number" min="1" max="4096" placeholder="auto" /></label>
+            <label>GPU devices, comma-separated <input id="profile-devices" placeholder="0, 1:2" /></label>
+          </fieldset>
+
+          <fieldset>
+            <legend>Thermal / tuning (optional)</legend>
+            <label>Max temperature °C <input id="profile-max-temp" type="number" min="-40" max="150" /></label>
+            <label>Lookup gap <select id="profile-lookup-gap"><option value="">default</option><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
+            <label>GPU threads <input id="profile-gpu-threads" type="number" min="1" placeholder="7680" /></label>
+            <label>GPU batch <input id="profile-gpu-batch" type="number" min="1" placeholder="512" /></label>
+          </fieldset>
+
+          <div class="actions">
+            <button type="submit" class="primary">Save profile</button>
+            <button type="button" id="start" class="primary">Start mining</button>
+            <button type="button" id="stop" class="danger">Stop</button>
+            <button type="button" id="restart" class="secondary">Restart</button>
+          </div>
+        </form>
+
+        <div class="tools">
+          <button type="button" id="devices">List devices</button>
+          <button type="button" id="kat">Known-answer test</button>
+          <button type="button" id="bench">Benchmark (20 s)</button>
+          <button type="button" id="export">Export log</button>
+          <span id="export-path" class="hint"></span>
+        </div>
+      </section>
+
+      <section class="panel log-panel">
+        <div class="log-head">
+          <h2>Miner log</h2>
+          <span id="run-state" class="pill">stopped</span>
+        </div>
+        <pre id="log" aria-live="polite"></pre>
+      </section>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>

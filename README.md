@@ -9,7 +9,8 @@ algorithm the pool hosts:
 | `luckyhash` | `hashhard.cc:3344` | Lucky Lode, with Trellis merged |
 
 Linux and Windows, x86_64. GPL-3.0-only. No dev fee and no telemetry: the
-miner talks only to the pools you name.
+miner talks only to the pools you name. A Linux desktop shell is in
+[`app/`](app/README.md) (Tauri T2; no wallet, keys or signing).
 
 ## Usage
 
