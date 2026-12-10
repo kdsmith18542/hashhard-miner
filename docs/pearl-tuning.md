@@ -47,3 +47,38 @@ bandwidth); a cooperative shared-memory load is the Task 9 fix if needed.
 | 2560×24576×65536 | 9.59e12 | 20 s; signal + commit A + noise A + GEMM per attempt; Bᵀ once per job |
 
 Per-attempt overhead over the GEMM alone is ~3 %.
+
+## Task 9: tuning pass and the ship gate
+
+Short runs (5–6 s, ~1940–1970 MHz) of `pearl_gemm_bench`, half-tile kernel
+unless named. Probes are deliberately incorrect variants that remove one cost.
+
+| Variant | MAC/s | Finding |
+|---|---|---|
+| baseline `pearl_gemm_h` (Task 6) | 1.01e13 | |
+| loop order: a reused / component-outer | 0.95e13 / 0.99e13 | ptxas leaves 48–50 % of IDP4A with a register-bank conflict whatever the order (LDS.128 puts k-words 0–3 in banks 0–3) |
+| probe: no global loads, no barrier | 1.42e13 | compute ceiling ≈ 70 % of DP4A peak at this clock |
+| probe: no global loads (barrier kept) | 1.35e13 | barrier ≈ 5 % |
+| probe: global loads kept, no barrier | 1.08e13 | staging ≈ 25 % |
+| probe: loads always hit L2 (panel 0/1) | 1.08e13 | not DRAM |
+| probe: B loads dropped (half the traffic) | 1.21e13 | L2→SM bandwidth bound |
+| `prefetch.global.L1` 1–2 stages ahead | 0.93–0.96e13 | worse |
+| register pipeline (store mid-stage, load 2 ahead) | **1.085e13** | ptxas had sunk the next stage's LDG next to its STS (latency exposed every stage); now default |
+| 256-row block, 512 threads, 1 block/SM | 0.95e13 | 25 % less traffic, but barriers stall the whole SM |
+| pair co-resident blocks on the same A rows | 1.07e13 | no L1 reuse effect |
+
+### Gate (2026-12-09)
+
+| Run | Result | Conditions |
+|---|---|---|
+| `pearl_gemm_bench 300` (GEMM, 300 s) | **1.064e13 MAC/s** | avg 1786 MHz, 177 W, 81 °C avg / 83 °C max, stock clocks, no `-pl` |
+| `hashhard-miner --bench --algo pearlhash` (20 s, full attempt) | **10.2 TH/s** | right after the 300 s run |
+| OneZeroMiner 1.8.7 (operator bench; own log 2026-12-08) | **~14 TH/s** (13.71 at 1645 MHz, 119.5 W, 65 °C) | |
+
+**Gate not met: ~73–76 % of OneZeroMiner.** Per clock, OneZeroMiner reaches
+~81 % of DP4A peak (13.71e12 / (20 SMs × 512 MAC × 1645 MHz)); ours is
+~58 % sustained, and our compute-only probe ceiling is ~70 %. Closing the gap
+needs (1) bank-conflict-free register allocation in the inner loop, which
+ptxas will not produce from CUDA C (SASS-level work: e.g. CuAssembler for
+sm_61), and (2) less L2→SM traffic per MAC without dropping to one block per
+SM (needs fewer registers per accumulator, again SASS-level).

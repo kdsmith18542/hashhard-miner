@@ -9,8 +9,9 @@ use primitive_types::U256;
 
 /// K bytes per panel of the GEMM's input layout (`KS` in the kernel).
 pub const PANEL_K: usize = 32;
-/// Block tile: rows × columns of C per 256-thread block.
-pub const BLOCK_M: usize = 128;
+/// Block tile of the widest kernel: rows × columns of C per block (every
+/// kernel's block divides it).
+pub const BLOCK_M: usize = 256;
 pub const BLOCK_N: usize = 256;
 /// Most hits one launch records (a share is ~1 per 10^7 tiles at pool
 /// difficulty; this only bounds a too-easy test target).
@@ -69,8 +70,8 @@ pub fn check_dims(d: &Dims) -> Result<(), String> {
 /// The loaded GEMM kernel and its reusable result buffers.
 pub struct Gemm {
     f: CudaFunction,
-    /// Columns per block of the loaded kernel.
-    block_n: usize,
+    /// Rows, columns and threads per block of the loaded kernel.
+    block: (usize, usize, u32),
     fill: CudaFunction,
     panelize: CudaFunction,
     count: CudaSlice<u32>,
@@ -80,12 +81,16 @@ pub struct Gemm {
 impl Gemm {
     pub fn new(dev: &Device) -> Result<Self, String> {
         let module = dev.module("gemm_dp4a")?;
-        // Tuning override: PEARL_GEMM_KERNEL=pearl_gemm | pearl_gemm_h.
+        // Tuning override: PEARL_GEMM_KERNEL=pearl_gemm_h | pearl_gemm_h256 | pearl_gemm.
         let name = std::env::var("PEARL_GEMM_KERNEL").unwrap_or_else(|_| "pearl_gemm_h".into());
-        let block_n = if name == "pearl_gemm_h" { 128 } else { BLOCK_N };
+        let block = match name.as_str() {
+            "pearl_gemm_h256" => (256, 128, 512),
+            "pearl_gemm_h" => (128, 128, 256),
+            _ => (128, BLOCK_N, 256),
+        };
         Ok(Self {
             f: module.load_function(&name).map_err(driver_error)?,
-            block_n,
+            block,
             fill: module.load_function("pearl_fill").map_err(driver_error)?,
             panelize: module
                 .load_function("pearl_panelize")
@@ -185,8 +190,8 @@ impl Gemm {
             .arg(&mut jp)
             .arg(&want);
         let cfg = LaunchConfig {
-            grid_dim: ((d.n / self.block_n) as u32, (d.m / BLOCK_M) as u32, 1),
-            block_dim: (256, 1, 1),
+            grid_dim: ((d.n / self.block.1) as u32, (d.m / self.block.0) as u32, 1),
+            block_dim: (self.block.2, 1, 1),
             shared_mem_bytes: 0,
         };
         unsafe { b.launch(cfg) }.map_err(driver_error)?;

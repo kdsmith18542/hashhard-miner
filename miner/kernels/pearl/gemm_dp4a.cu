@@ -147,33 +147,54 @@ pearl_gemm(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m, i
     }
 }
 
-// Half-tile variant: a thread owns 8 rows x 8 columns (half of one tile's
-// 16 columns); its partner (lane ^ 8) owns the other half and the two
-// folds combine with one shuffle per 128 k. A 256-thread block covers
-// 128 rows x 128 columns (one column period), <= 128 registers, 2 blocks/SM.
-#ifndef HNP
-#define HNP 1
-#endif
-#define HKS (PK * HNP)
-#define HKC (HKS / 16)
+// Half-tile kernels: a thread owns 8 rows x 8 columns (half of one tile's
+// 16 columns); its partner (lane ^ 8) owns the other half and the two folds
+// combine with one shuffle per 128 k. A block covers ROWS rows x 128 columns
+// (one column period) with 2*ROWS threads at <= 128 registers. The GEMM is
+// bound by L2->SM bandwidth; the 256-row block moves 25 % less per MAC but
+// runs one block per SM, and its barriers then cost more than that saves on
+// the GTX 1080, so the 128-row block (2 per SM) is the default.
 #define HBN 128
-extern "C" __global__ void __launch_bounds__(256, 2)
-pearl_gemm_h(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m, int n, int k,
-             const uint32_t *__restrict__ key, const uint32_t *__restrict__ bound,
-             uint32_t *hit_count, uint32_t *hits, uint32_t max_hits,
-             uint32_t *jackpots, int want_jackpots) {
-    __shared__ int4 As[2][HKC][BM];
+#define HKC 2  // int4 chunks per row per stage (one 32-byte panel)
+
+// One 16-byte k chunk from shared A chunk `as` and B chunk `bs`.
+__device__ __forceinline__ void h_chunk(int (&acc)[8][8], const int4 *as, const int4 *bs, int lr0, int lc0) {
+    const int ROFF[8] = {0, 1, 8, 9, 16, 17, 24, 25};
+    int4 a[8];
+#pragma unroll
+    for (int i = 0; i < 8; i++) a[i] = as[lr0 + ROFF[i]];
+#pragma unroll
+    for (int j = 0; j < 8; j++) {
+        const int4 b = bs[lc0 + 8 * j];
+#pragma unroll
+        for (int i = 0; i < 8; i++) {
+            int c = acc[i][j];
+            c = __dp4a(a[i].x, b.x, c);
+            c = __dp4a(a[i].y, b.y, c);
+            c = __dp4a(a[i].z, b.z, c);
+            c = __dp4a(a[i].w, b.w, c);
+            acc[i][j] = c;
+        }
+    }
+}
+
+template <int ROWS>
+__device__ __forceinline__ void gemm_h(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m, int n,
+                                       int k, const uint32_t *__restrict__ key, const uint32_t *__restrict__ bound,
+                                       uint32_t *hit_count, uint32_t *hits, uint32_t max_hits, uint32_t *jackpots,
+                                       int want_jackpots) {
+    constexpr int THREADS = 2 * ROWS;
+    __shared__ int4 As[2][HKC][ROWS];
     __shared__ int4 Bs[2][HKC][HBN];
 
     const int t = threadIdx.x;
     const int trt = t >> 4, tcol = t & 15;
     const int ctl = tcol & 7, half = tcol >> 3;
-    const int rb = blockIdx.y * BM, cb = blockIdx.x * HBN;
+    const int rb = blockIdx.y * ROWS, cb = blockIdx.x * HBN;
     const int lr0 = (trt >> 2) * 32 + (trt & 3) * 2;
     const int lc0 = ctl + 64 * half;  // columns lc0 + 8j, j < 8
-    const int ROFF[8] = {0, 1, 8, 9, 16, 17, 24, 25};
 
-    uint32_t jp[16];
+    uint32_t jp[16];  // local memory: indexed by a block-uniform step
 #pragma unroll
     for (int i = 0; i < 16; i++) jp[i] = 0;
     int acc[8][8];
@@ -182,52 +203,38 @@ pearl_gemm_h(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m,
 #pragma unroll
         for (int j = 0; j < 8; j++) acc[i][j] = 0;
 
-    // A panel block: 128 rows x 2 int4 = 256 int4; B: 128 cols x 2 = 256.
+    // One panel per stage: A is ROWS*2 int4 (one per thread), B is 256 int4
+    // (threads < 256). int4 c of a panel block is row c/2, half c%2.
+    const bool loads_b = (THREADS == HBN * HKC) || t < HBN * HKC;
     const int8_t *ga = A + (size_t)rb * PK + t * 16;
-    const int8_t *gb = Bt + (size_t)cb * PK + t * 16;
+    const int8_t *gb = Bt + (size_t)cb * PK + (loads_b ? t : 0) * 16;
     const size_t a_panel = (size_t)m * PK, b_panel = (size_t)n * PK;
-    int4 pa[HNP], pb[HNP];
-#define HLOAD(st)                                                              \
-    _Pragma("unroll") for (int p = 0; p < HNP; p++) {                          \
-        const size_t pp = (size_t)(st) * HNP + p;                              \
-        pa[p] = *(const int4 *)(ga + pp * a_panel);                            \
-        pb[p] = *(const int4 *)(gb + pp * b_panel);                            \
-    }
-#define HSTORE(bf)                                                             \
-    _Pragma("unroll") for (int p = 0; p < HNP; p++) {                          \
-        As[bf][p * 2 + (t & 1)][t >> 1] = pa[p];                               \
-        Bs[bf][p * 2 + (t & 1)][t >> 1] = pb[p];                               \
-    }
-    HLOAD(0);
-    HSTORE(0);
+    int4 pa, pb = make_int4(0, 0, 0, 0);
+    auto load = [&](int st) {
+        pa = *(const int4 *)(ga + (size_t)st * a_panel);
+        if (loads_b) pb = *(const int4 *)(gb + (size_t)st * b_panel);
+    };
+    auto store = [&](int bf) {
+        As[bf][t & 1][t >> 1] = pa;
+        if (loads_b) Bs[bf][t & 1][t >> 1] = pb;
+    };
+    load(0);
+    store(0);
     __syncthreads();
 
-    const int stages = k / HKS;
+    // Register pipeline: stage s+1's data (loaded during stage s-1) is stored
+    // mid-stage, then stage s+2 is loaded; the loads' consumer is past the
+    // next barrier and half a stage of compute (ptxas sinks loads next to
+    // their use, which otherwise exposes the full latency every stage).
+    const int stages = k / PK;
+    if (stages > 1) load(1);
     for (int s = 0; s < stages; s++) {
         const int buf = s & 1;
-        if (s + 1 < stages) {
-            HLOAD(s + 1);
-        }
-#pragma unroll
-        for (int h = 0; h < HKC; h++) {
-            int4 a[8];
-#pragma unroll
-            for (int i = 0; i < 8; i++) a[i] = As[buf][h][lr0 + ROFF[i]];
-#pragma unroll
-            for (int j = 0; j < 8; j++) {
-                const int4 b = Bs[buf][h][lc0 + 8 * j];
-#pragma unroll
-                for (int i = 0; i < 8; i++) {
-                    int c = acc[i][j];
-                    c = __dp4a(a[i].x, b.x, c);
-                    c = __dp4a(a[i].y, b.y, c);
-                    c = __dp4a(a[i].z, b.z, c);
-                    c = __dp4a(a[i].w, b.w, c);
-                    acc[i][j] = c;
-                }
-            }
-        }
-        const int kdone = (s + 1) * HKS;
+        h_chunk(acc, As[buf][0], Bs[buf][0], lr0, lc0);
+        if (s + 1 < stages) store(buf ^ 1);
+        if (s + 2 < stages) load(s + 2);
+        h_chunk(acc, As[buf][1], Bs[buf][1], lr0, lc0);
+        const int kdone = (s + 1) * PK;
         if (kdone % RANK == 0) {
             uint32_t fold = 0;
 #pragma unroll
@@ -238,11 +245,9 @@ pearl_gemm_h(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m,
             const int w = (kdone / RANK - 1) & 15;
             jp[w] = rotl32(jp[w], LROT) ^ fold;
         }
-        if (s + 1 < stages) {
-            HSTORE(buf ^ 1);
-        }
         __syncthreads();
     }
+    (void)THREADS;
     if (half) return;
 
     const int R = rb + lr0, C = cb + ctl;
@@ -267,6 +272,15 @@ pearl_gemm_h(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m,
         if (slot < max_hits) hits[slot] = id;
     }
 }
+
+#define GEMM_H_ARGS                                                                                  \
+    const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m, int n, int k,                \
+        const uint32_t *__restrict__ key, const uint32_t *__restrict__ bound, uint32_t *hit_count,   \
+        uint32_t *hits, uint32_t max_hits, uint32_t *jackpots, int want_jackpots
+#define GEMM_H_PASS A, Bt, m, n, k, key, bound, hit_count, hits, max_hits, jackpots, want_jackpots
+
+extern "C" __global__ void __launch_bounds__(256, 2) pearl_gemm_h(GEMM_H_ARGS) { gemm_h<128>(GEMM_H_PASS); }
+extern "C" __global__ void __launch_bounds__(512, 1) pearl_gemm_h256(GEMM_H_ARGS) { gemm_h<256>(GEMM_H_PASS); }
 
 // Row-major (rows x k) -> K-panel layout; one thread per 16 bytes.
 extern "C" __global__ void pearl_panelize(const int8_t *__restrict__ src, int8_t *__restrict__ dst,

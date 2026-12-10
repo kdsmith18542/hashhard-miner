@@ -815,7 +815,12 @@ fn pearl_gpu_shares_accepted_by_plain_mock() {
     let s = seen.lock().unwrap();
     assert!(s.iter().filter(|x| x.accepted).count() >= 2, "{s:?}");
     assert!(s.iter().all(|x| x.accepted), "{s:?}");
-    assert!(report.accepted() >= 2, "pool saw {} accepted, report {}", s.len(), report.accepted());
+    assert!(
+        report.accepted() >= 2,
+        "pool saw {} accepted, report {}",
+        s.len(),
+        report.accepted()
+    );
     assert_eq!(report.rejected(), 0);
 }
 
