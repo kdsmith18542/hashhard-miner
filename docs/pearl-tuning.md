@@ -82,3 +82,24 @@ needs (1) bank-conflict-free register allocation in the inner loop, which
 ptxas will not produce from CUDA C (SASS-level work: e.g. CuAssembler for
 sm_61), and (2) less L2→SM traffic per MAC without dropping to one block per
 SM (needs fewer registers per accumulator, again SASS-level).
+
+## Task 11: acceptance (2026-12-09)
+
+**Regtest end-to-end** (local `pearld` 1.5.8 regtest, `pool_server --coin pearl`
+with 4 prover threads at nice 19, our miner on the GTX 1080 at
+`--pearl-dims 256,512,2048`): 13 blocks in a row (heights 106–118) found by
+our miner, proved by the pool and accepted by `pearld`; `invalid=0`,
+`submit_rejected=0`. Stopped after ~7 minutes at 87 °C CPU. Regtest share
+difficulty is the trivial network difficulty, so the miner submits thousands
+of shares per second there; the pool backlog made its per-share replies arrive
+after the miner had dropped them (miner showed 0 accepted / 16,841 rejected
+while the pool counted 23,310 accepted and 65,958 stale). Mainnet is unaffected.
+
+**Mainnet (partial, stopped by the operator after 7.5 of 30 min)** on
+`stratum+tcp://hashhard.cc:3350`: 21 accepted, 0 rejected, ~10.08 TH/s
+reported; one pool-side connection reset, reconnected in 1 s on the same job.
+CPU 72.9 °C avg / 74.2 max (plan limit 70); GPU 80.6 °C avg / 83 max (plan
+limit 80, the card's stock thermal target). Earlier the same day: 26/26
+accepted in 10 min (CLI) and two GUI start/stop runs with accepted shares.
+Pool-side work rate not yet compared. Still to do: the full 30-min run and the
+pool-side rate check.
