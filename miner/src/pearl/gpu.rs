@@ -115,7 +115,7 @@ impl Backend for PearlGpu {
 /// `--kat --algo pearlhash` on CUDA device `ordinal`: one attempt at
 /// TEST_DIMS with a fixed seed checked against the CPU oracle.
 pub fn kat(ordinal: usize) -> Result<String, String> {
-    let mut at = Attempt::new(Device::open(ordinal)?, super::TEST_DIMS, 0x5eed_0f_9ea1)?;
+    let mut at = Attempt::new(Device::open(ordinal)?, super::TEST_DIMS, 0x005e_ed0f_9ea1)?;
     super::cuda::attempt::oracle_check(&mut at, &super::reference::kat_header())
 }
 
