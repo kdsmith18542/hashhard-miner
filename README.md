@@ -7,6 +7,7 @@ algorithm the pool hosts:
 |---|---|---|
 | `scrypt` | `hashhard.cc:3345` (TLS `:3355`) | Litecoin, with Dogecoin, Soqucoin and other merged children |
 | `luckyhash` | `hashhard.cc:3344` | Lucky Lode, with Trellis merged |
+| `pearlhash` | `stratum+tcp://hashhard.cc:3350` | Pearl (PRL); NVIDIA GPUs only |
 
 Linux and Windows, x86_64. GPL-3.0-only. No dev fee and no telemetry: the
 miner talks only to the pools you name. A Linux desktop shell is in
@@ -17,6 +18,7 @@ miner talks only to the pools you name. A Linux desktop shell is in
     hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1..."
     hashhard-miner --algo scrypt    --pool stratum+ssl://hashhard.cc:3355 --user LTC_ADDR.rig --pass "doge=D...,soq=sq1..."
     hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
+    hashhard-miner --algo pearlhash --pool stratum+tcp://hashhard.cc:3350 --user prl1p....rig
 
 - **TLS:** prefix the pool with `stratum+ssl://` (HashHard serves Scrypt TLS
   on port 3355). The certificate is verified against the Mozilla root store;
@@ -31,6 +33,14 @@ miner talks only to the pools you name. A Linux desktop shell is in
   them (`LKYL[.rig]` or `TRL[.rig]`) to be paid in that coin only. If you leave
   out a merged coin's address, your share of its rewards is forfeited to the
   pool and its operator.
+- **Pearl:** NVIDIA only, through CUDA (driver 525 or newer; no toolkit
+  needed at run time). First release is tuned and tested on Pascal (GTX 10xx,
+  sm_61); newer cards run the same kernel through the driver's JIT but are not
+  yet tuned. `--device N` takes the CUDA index from `--list-devices`; `--cpu`
+  is refused. `--pearl-dims M,N,K` sets the matrix sizes (default
+  2560,24576,65536, about 3.9 GB of GPU memory). Every proof is checked on the
+  CPU before it is sent. Hash rate is reported as pool work per second
+  (M·N·K per attempt), the unit Pearl pools use.
 - **Devices:** every GPU by default, else the CPU. `--cpu`, `--gpu` (both
   allowed), `--threads N`, `--device N` (see `--list-devices`).
 - **Failover:** repeat `--pool`; pools are tried in order and reconnects back off
@@ -56,7 +66,11 @@ program: point the ASIC at `stratum+tcp://hashhard.cc:3345`, or
 
     cargo build --release                         # GPU + CPU (links OpenCL)
     cargo build --release --no-default-features   # CPU only
+    cargo build --release --features cuda         # + Pearl (needs nvcc 12.x to build)
 
 LuckyHash comes from the public [LuckyLode](https://github.com/kdsmith18542/LuckyLode)
-repository, pinned to a commit in `miner/Cargo.toml`. Release notes and support
+repository, pinned to a commit in `miner/Cargo.toml`. The Pearl proof
+format, noise and commitment code follow `zk-pow` and `pearl-blake3` by Pearl
+Research Labs (ISC licence, compatible with GPL-3.0-only); the CUDA kernels
+in `miner/kernels/pearl/` are our own. Release notes and support
 status: [RELEASE_NOTES.md](RELEASE_NOTES.md).

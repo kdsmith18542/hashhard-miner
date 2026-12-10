@@ -5,7 +5,9 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-cargo build --release -p hashhard-miner
+# The GPU sidecar also mines Pearl through CUDA (nvcc needed to build; the
+# CUDA driver is loaded at run time, so the binary still starts without it).
+cargo build --release -p hashhard-miner --features cuda
 mkdir -p app/src-tauri/bin
 cp target/release/hashhard-miner app/src-tauri/bin/hashhard-miner
 

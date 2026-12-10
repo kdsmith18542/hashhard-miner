@@ -19,6 +19,15 @@ function append(text, cls = "") {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
+// Hashes (Pearl: pool work) per second with an SI prefix.
+function rate(h) {
+  const units = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s"];
+  let i = 0;
+  let x = Number(h) || 0;
+  while (x >= 1000 && i < units.length - 1) { x /= 1000; i++; }
+  return `${x.toFixed(2)} ${units[i]}`;
+}
+
 function eventText(v) {
   switch (v.event) {
     case "job":
@@ -28,16 +37,17 @@ function eventText(v) {
     case "share":
       return v.accepted ? `share accepted ${v.detail || ""}` : `share REJECTED ${v.detail || ""}`;
     case "status":
-      return `[${v.device}] ${v.hashrate} H/s  A:${v.accepted} R:${v.rejected}` +
+      return `[${v.device}] ${rate(v.hashrate)}  A:${v.accepted} R:${v.rejected}` +
         (v.temp_c != null ? `  ${v.temp_c}°C` : "");
     case "device":
+      if (v.api === "cuda") return `device ${v.index} (CUDA sm_${String(v.sm).replace(".", "")}, Pearl) ${v.name}`;
       return v.kind === "gpu"
         ? `device ${v.index} (${v.platform}:${v.device}) ${v.name}`
         : `device cpu (${v.threads} threads)`;
     case "kat":
       return `kat ${v.device}: ${v.detail}`;
     case "bench":
-      return `bench ${v.device}: ${v.hashrate} H/s`;
+      return `bench ${v.device}: ${rate(v.hashrate)}`;
     case "autotune":
       return `autotune: --gpu-threads ${v.gpu_threads} --lookup-gap ${v.lookup_gap}`;
     case "stderr":
@@ -77,7 +87,15 @@ function profileFromForm() {
     lookup_gap: num("profile-lookup-gap"),
     gpu_threads: num("profile-gpu-threads"),
     gpu_batch: num("profile-gpu-batch"),
+    ...pearlDims(),
   };
+}
+
+// pearl_dims only for Pearl profiles, and only when set.
+function pearlDims() {
+  const algo = document.getElementById("profile-algo").value;
+  const d = document.getElementById("profile-pearl-dims").value.replace(/\s+/g, "");
+  return algo === "pearlhash" && d ? { pearl_dims: d } : {};
 }
 
 function fillForm(p) {
@@ -94,6 +112,7 @@ function fillForm(p) {
   document.getElementById("profile-lookup-gap").value = p?.lookup_gap ?? "";
   document.getElementById("profile-gpu-threads").value = p?.gpu_threads ?? "";
   document.getElementById("profile-gpu-batch").value = p?.gpu_batch ?? "";
+  document.getElementById("profile-pearl-dims").value = p?.pearl_dims ?? "";
   document.getElementById("form-title").textContent = p ? `Edit ${p.name}` : "New profile";
   renderProfiles(p?.id);
   updatePoolPresets();
@@ -154,8 +173,17 @@ const poolPresets = [...document.querySelectorAll("[data-pool]")];
 function updatePoolPresets() {
   const algo = document.getElementById("profile-algo").value;
   for (const b of poolPresets) b.hidden = b.dataset.algo !== algo;
+  document.getElementById("pearl-dims-label").hidden = algo !== "pearlhash";
 }
-document.getElementById("profile-algo").addEventListener("change", updatePoolPresets);
+document.getElementById("profile-algo").addEventListener("change", () => {
+  // Pearl mines on NVIDIA GPUs only: switching to it turns the GPU on and
+  // the CPU off (the profile check refuses anything else).
+  if (document.getElementById("profile-algo").value === "pearlhash") {
+    document.getElementById("profile-cpu").checked = false;
+    document.getElementById("profile-gpu").checked = true;
+  }
+  updatePoolPresets();
+});
 
 for (const b of poolPresets) {
   b.addEventListener("click", () => {

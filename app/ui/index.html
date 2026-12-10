@@ -32,6 +32,7 @@
             <select id="profile-algo">
               <option value="scrypt">Scrypt (Litecoin + AuxPoW children)</option>
               <option value="luckyhash">LuckyHash (Lucky Lode + Trellis)</option>
+              <option value="pearlhash">Pearl (PRL, NVIDIA GPUs)</option>
             </select>
           </label>
           <label>Pool(s), one per line <textarea id="profile-pools" rows="2" required placeholder="hashhard.cc:3345 or stratum+ssl://hashhard.cc:3355"></textarea></label>
@@ -39,15 +40,16 @@
             <button type="button" class="secondary" data-algo="scrypt" data-pool="hashhard.cc:3345">Scrypt TCP 3345</button>
             <button type="button" class="secondary" data-algo="scrypt" data-pool="stratum+ssl://hashhard.cc:3355">Scrypt TLS 3355</button>
             <button type="button" class="secondary" data-algo="luckyhash" data-pool="hashhard.cc:3344">LuckyHash 3344</button>
+            <button type="button" class="secondary" data-algo="pearlhash" data-pool="stratum+tcp://hashhard.cc:3350">Pearl 3350</button>
             <span class="hint">TLS verifies the pool certificate; self-signed pools are refused.</span>
           </div>
-          <label>Payout login <input id="profile-user" required maxlength="512" placeholder="LTC_ADDR.rig or LUCKY.TRELLIS.rig" /></label>
+          <label>Payout login <input id="profile-user" required maxlength="512" placeholder="LTC_ADDR.rig, LUCKY.TRELLIS.rig or prl1p….rig" /></label>
           <label>Pool password (runtime only) <input id="profile-pass" type="password" autocomplete="off" placeholder="x, d=65536, child addresses…" /></label>
 
           <fieldset>
             <legend>Devices</legend>
             <label class="inline"><input type="checkbox" id="profile-cpu" checked /> CPU</label>
-            <label class="inline"><input type="checkbox" id="profile-gpu" /> GPU (OpenCL)</label>
+            <label class="inline"><input type="checkbox" id="profile-gpu" /> GPU (OpenCL / CUDA)</label>
             <label>CPU threads <input id="profile-threads" type="number" min="1" max="4096" placeholder="auto" /></label>
             <label>GPU devices, comma-separated <input id="profile-devices" placeholder="0, 1:2" /></label>
           </fieldset>
@@ -58,6 +60,7 @@
             <label>Lookup gap <select id="profile-lookup-gap"><option value="">default</option><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
             <label>GPU threads <input id="profile-gpu-threads" type="number" min="1" placeholder="7680" /></label>
             <label>GPU batch <input id="profile-gpu-batch" type="number" min="1" placeholder="512" /></label>
+            <label id="pearl-dims-label">Pearl matrix sizes M,N,K <input id="profile-pearl-dims" maxlength="24" placeholder="2560,24576,65536" /></label>
           </fieldset>
 
           <div class="actions">

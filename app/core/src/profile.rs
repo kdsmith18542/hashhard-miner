@@ -19,7 +19,7 @@ pub struct Profile {
     pub schema: u32,
     pub id: String,
     pub name: String,
-    /// `scrypt` or `luckyhash`.
+    /// `scrypt`, `luckyhash` or `pearlhash`.
     pub algo: String,
     /// `[stratum+ssl://]host:port`, tried in order.
     pub pools: Vec<String>,
@@ -33,6 +33,10 @@ pub struct Profile {
     pub lookup_gap: Option<usize>,
     pub gpu_threads: Option<usize>,
     pub gpu_batch: Option<usize>,
+    /// Pearl matrix sizes `M,N,K` (`--pearl-dims`); absent from the JSON
+    /// when unset, so non-Pearl profiles keep the same shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pearl_dims: Option<String>,
 }
 
 impl Profile {
@@ -61,6 +65,7 @@ impl Profile {
             lookup_gap: None,
             gpu_threads: None,
             gpu_batch: None,
+            pearl_dims: None,
         }
     }
 
@@ -84,12 +89,13 @@ impl Profile {
         if self.name.trim().is_empty() || self.name.len() > 128 {
             return Err("profile name must be 1-128 characters".to_string());
         }
-        if !matches!(self.algo.as_str(), "scrypt" | "luckyhash") {
+        if !matches!(self.algo.as_str(), "scrypt" | "luckyhash" | "pearlhash") {
             return Err(format!(
-                "profile '{}': algo must be scrypt|luckyhash",
+                "profile '{}': algo must be scrypt|luckyhash|pearlhash",
                 self.name
             ));
         }
+        self.validate_pearl()?;
         validate_pools(&self.pools)?;
         if self.user.is_empty() || self.user.len() > 512 {
             return Err(format!(
@@ -145,6 +151,49 @@ impl Profile {
         Ok(())
     }
 
+    /// Pearl: NVIDIA GPU only, a `prl1p…` payout address, `M,N,K` dims.
+    fn validate_pearl(&self) -> Result<(), String> {
+        if self.algo != "pearlhash" {
+            if self.pearl_dims.is_some() {
+                return Err(format!(
+                    "profile '{}': pearl_dims is only for pearlhash",
+                    self.name
+                ));
+            }
+            return Ok(());
+        }
+        if self.cpu || !self.gpu {
+            return Err(format!(
+                "profile '{}': Pearl mines on NVIDIA GPUs only (GPU on, CPU off)",
+                self.name
+            ));
+        }
+        let addr = self.user.split('.').next().unwrap_or_default();
+        let bech32 = |c: char| {
+            c.is_ascii_digit() && c != '1' || c.is_ascii_lowercase() && !"bio".contains(c)
+        };
+        if !(addr.len() == 63 && addr.starts_with("prl1p") && addr[5..].chars().all(bech32)) {
+            return Err(format!(
+                "profile '{}': Pearl needs a prl1p… wallet address",
+                self.name
+            ));
+        }
+        if let Some(d) = &self.pearl_dims {
+            let parts: Vec<&str> = d.split(',').collect();
+            if parts.len() != 3
+                || parts
+                    .iter()
+                    .any(|p| p.is_empty() || p.len() > 7 || !p.chars().all(|c| c.is_ascii_digit()))
+            {
+                return Err(format!(
+                    "profile '{}': pearl_dims must be M,N,K (numbers)",
+                    self.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The miner argv after the binary, including `--json` when asked.
     /// `pass` is runtime-only and never stored in a profile.
     #[must_use]
@@ -190,6 +239,10 @@ impl Profile {
         if let Some(b) = self.gpu_batch {
             a.push("--gpu-batch".into());
             a.push(b.to_string());
+        }
+        if let Some(d) = &self.pearl_dims {
+            a.push("--pearl-dims".into());
+            a.push(d.clone());
         }
         a
     }
@@ -503,5 +556,83 @@ mod tests {
         assert!(args.contains(&"--json".to_string()));
         assert!(args.windows(2).any(|w| w == ["--max-temp", "80"]));
         assert_eq!(args.iter().filter(|a| *a == "--device").count(), 2);
+    }
+
+    const PRL: &str = "prl1p5h2kymk46r8a0mk3cl7xxal7nrdjv95qla9c5xd4zmhtngpt3ahq0q23s5";
+
+    fn pearl() -> Profile {
+        let mut p = Profile::new(
+            "prl",
+            "Pearl rig",
+            "pearlhash",
+            vec!["stratum+tcp://hashhard.cc:3350".into()],
+            format!("{PRL}.rig1"),
+        );
+        p.cpu = false;
+        p.gpu = true;
+        p
+    }
+
+    #[test]
+    fn pearl_profile_validates_and_builds_args() {
+        let mut p = pearl();
+        p.validate().unwrap();
+        let args = p.miner_args("", true);
+        assert_eq!(&args[..2], ["--algo", "pearlhash"]);
+        assert!(args.contains(&"--gpu".to_string()));
+        assert!(!args.contains(&"--cpu".to_string()));
+        assert!(!args.contains(&"--pearl-dims".to_string()));
+        p.pearl_dims = Some("2560,24576,65536".into());
+        p.validate().unwrap();
+        assert!(p
+            .miner_args("", true)
+            .windows(2)
+            .any(|w| w == ["--pearl-dims", "2560,24576,65536"]));
+        // A bare address (no rig) is fine too.
+        p.user = PRL.into();
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn pearl_profile_rejects_cpu_and_non_prl_wallet() {
+        let mut p = pearl();
+        p.cpu = true;
+        assert!(p.validate().unwrap_err().contains("NVIDIA"));
+        let mut p = pearl();
+        p.gpu = false;
+        assert!(p.validate().unwrap_err().contains("NVIDIA"));
+        for bad in [
+            "LTCADDR.rig1",
+            "prl1pshort.rig",
+            &format!("{}b.rig", &PRL[..62]),
+        ] {
+            let mut p = pearl();
+            p.user = bad.into();
+            let e = p.validate().unwrap_err();
+            assert!(
+                e.contains("Pearl needs a prl1p… wallet address"),
+                "{bad}: {e}"
+            );
+        }
+        let mut p = pearl();
+        p.pearl_dims = Some("2560;24576".into());
+        assert!(p.validate().unwrap_err().contains("pearl_dims"));
+        // Non-Pearl profiles cannot carry pearl_dims.
+        let mut q = profile();
+        q.pearl_dims = Some("2560,24576,65536".into());
+        assert!(q.validate().is_err());
+    }
+
+    #[test]
+    fn pearl_dims_is_absent_from_non_pearl_json() {
+        let json = serde_json::to_string(&profile()).unwrap();
+        assert!(!json.contains("pearl_dims"), "{json}");
+    }
+
+    #[test]
+    fn pearl_preset_has_port_3350() {
+        let html = include_str!("../../ui/index.html");
+        assert!(html.contains(r#"data-algo="pearlhash" data-pool="stratum+tcp://hashhard.cc:3350">Pearl 3350</button>"#));
+        assert!(html.contains(r#"<option value="pearlhash""#));
     }
 }
