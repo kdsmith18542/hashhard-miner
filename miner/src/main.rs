@@ -2,7 +2,9 @@
 
 use hashhard_miner::app;
 use hashhard_miner::cli::{parse_args, Command, USAGE};
-use hashhard_miner::report::{bench_json, device_cpu_json, device_gpu_json, kat_json, status_line};
+use hashhard_miner::report::{
+    bench_json, device_cpu_json, device_cuda_json, device_gpu_json, kat_json, status_line,
+};
 use std::process::ExitCode;
 
 /// LuckyLode revision the LuckyHash backends are pinned to.
@@ -38,6 +40,12 @@ fn main() -> ExitCode {
                         device_gpu_json(g.index, g.platform, g.device, &g.name)
                     );
                 }
+                for c in app::cuda_devices() {
+                    println!(
+                        "{}",
+                        device_cuda_json(c.ordinal, &c.name, c.sm, c.mem_bytes)
+                    );
+                }
                 // The CPU fallback is always available; a consumer never
                 // has to scrape the human note to know that.
                 println!("{}", device_cpu_json(app::cpu_threads()));
@@ -51,6 +59,16 @@ fn main() -> ExitCode {
                     println!(
                         "--device {}   ({}:{})  {}",
                         g.index, g.platform, g.device, g.name
+                    );
+                }
+                for c in app::cuda_devices() {
+                    println!(
+                        "--device {}   (CUDA, pearlhash)  {}  sm_{}{}  {} MiB",
+                        c.ordinal,
+                        c.name,
+                        c.sm.0,
+                        c.sm.1,
+                        c.mem_bytes >> 20
                     );
                 }
             }

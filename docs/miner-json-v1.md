@@ -98,6 +98,14 @@ prose.
 {"v":1,"event":"device","kind":"cpu","name":"cpu","threads":8}
 ```
 
+The CUDA build also lists each CUDA device (Pearl's devices; `index` is
+the CUDA ordinal used with `--device` for `--algo pearlhash`). These rows
+carry `"api":"cuda"` and no `platform`/`device`:
+
+```json
+{"v":1,"event":"device","kind":"gpu","api":"cuda","index":0,"name":"NVIDIA GeForce GTX 1080","sm":"6.1","mem_bytes":8492023808}
+```
+
 ### `kat`
 
 One per selected device. A false `passed` is also reflected by exit code 2

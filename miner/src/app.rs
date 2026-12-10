@@ -19,6 +19,19 @@ pub const OPENCL: bool = cfg!(feature = "opencl");
 /// Seconds between status lines.
 const STATUS_EVERY: Duration = Duration::from_secs(30);
 
+/// Every CUDA device (Pearl); empty without the `cuda` feature or driver.
+#[must_use]
+pub fn cuda_devices() -> Vec<crate::pearl::CudaInfo> {
+    #[cfg(feature = "cuda")]
+    {
+        crate::pearl::cuda::cuda_devices().unwrap_or_default()
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
+        Vec::new()
+    }
+}
+
 /// Every OpenCL GPU (empty in the CPU build).
 #[must_use]
 pub fn gpus() -> Vec<GpuInfo> {
@@ -318,6 +331,20 @@ fn pearl_backends(_a: &Args) -> Result<Vec<Box<dyn Backend>>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn pearlhash_without_cuda_feature_is_a_clear_error() {
+        let a = Args {
+            algo: Some(Algo::Pearlhash),
+            gpu: true,
+            ..Args::default()
+        };
+        let e = build_backends(&a, Algo::Pearlhash)
+            .err()
+            .expect("no CUDA build");
+        assert!(e.contains("no CUDA support"), "{e}");
+    }
 
     fn cpu(algo: Algo) -> Args {
         Args {

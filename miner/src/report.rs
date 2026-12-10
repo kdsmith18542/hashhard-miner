@@ -129,6 +129,16 @@ pub fn device_gpu_json(index: usize, platform: usize, device: usize, name: &str)
     .to_string()
 }
 
+/// One CUDA device row for `--list-devices --json` (Pearl's devices).
+#[must_use]
+pub fn device_cuda_json(ordinal: usize, name: &str, sm: (u32, u32), mem_bytes: u64) -> String {
+    serde_json::json!({
+        "v": 1, "event": "device", "kind": "gpu", "api": "cuda", "index": ordinal,
+        "name": name, "sm": format!("{}.{}", sm.0, sm.1), "mem_bytes": mem_bytes
+    })
+    .to_string()
+}
+
 /// The always-available CPU fallback row.
 #[must_use]
 pub fn device_cpu_json(threads: usize) -> String {
@@ -234,6 +244,23 @@ pub fn status_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_cuda_json_row() {
+        let v: serde_json::Value = serde_json::from_str(&device_cuda_json(
+            0,
+            "NVIDIA GeForce GTX 1080",
+            (6, 1),
+            8 << 30,
+        ))
+        .unwrap();
+        assert_eq!(v["event"], "device");
+        assert_eq!(v["kind"], "gpu");
+        assert_eq!(v["api"], "cuda");
+        assert_eq!(v["index"], 0);
+        assert_eq!(v["sm"], "6.1");
+        assert_eq!(v["mem_bytes"], 8u64 << 30);
+    }
 
     #[test]
     fn share_json_carries_proof_bytes_only_for_pearl() {

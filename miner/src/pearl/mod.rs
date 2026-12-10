@@ -9,6 +9,9 @@ use zk_pow::v2::api::proof::{
 use zk_pow::v2::api::seed::SeedDerivation;
 
 pub mod cpu;
+#[cfg(feature = "cuda")]
+pub mod cuda;
+pub mod memory;
 pub mod proof;
 pub mod reference;
 
@@ -42,6 +45,16 @@ pub const ROWS_PATTERN: &[u32] = &[0, 1, 8, 9, 16, 17, 24, 25];
 pub const COLS_PATTERN: &[u32] = &[
     0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120,
 ];
+
+/// One CUDA device (listed in every build; found only with `cuda`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaInfo {
+    pub ordinal: usize,
+    pub name: String,
+    /// Compute capability (major, minor).
+    pub sm: (u32, u32),
+    pub mem_bytes: u64,
+}
 
 /// Pearl certificate version mined. Only v3 (int7, salted seeds) for now;
 /// v4 (FP8) is added here when mainnet schedules it.
