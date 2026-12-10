@@ -115,6 +115,17 @@ pub fn noised(m: &Matrices, c: &Commit) -> (Vec<i8>, Vec<i8>) {
     (add(&m.a, &noise.a), add(&m.bt, &noise.b))
 }
 
+/// The fixed header of the known-answer tests (regtest block 1, nbits
+/// 0x1d040000: easy enough for a few attempts at TEST_DIMS).
+#[must_use]
+pub fn kat_header() -> IncompleteBlockHeader {
+    let hex = include_str!("../../tests/data/header-regtest-h1-76.hex").trim();
+    let mut h = IncompleteBlockHeader::from_bytes(&crate::hex::unhex(hex).expect("fixture hex"))
+        .expect("fixture header");
+    h.nbits = 0x1d04_0000;
+    h
+}
+
 /// Jackpot tiles (row indices, column indices) in `try_mine_one` order.
 #[must_use]
 pub fn tiles(d: &Dims) -> Vec<(Vec<usize>, Vec<usize>)> {
@@ -195,9 +206,8 @@ pub(crate) mod tests {
     pub(crate) const TEST_NBITS: u32 = 0x1d04_0000;
 
     pub(crate) fn test_header() -> IncompleteBlockHeader {
-        let hex = include_str!("../../tests/data/header-regtest-h1-76.hex").trim();
-        let mut h = IncompleteBlockHeader::from_bytes(&crate::hex::unhex(hex).unwrap()).unwrap();
-        h.nbits = TEST_NBITS;
+        let h = kat_header();
+        assert_eq!(h.nbits, TEST_NBITS);
         h
     }
 

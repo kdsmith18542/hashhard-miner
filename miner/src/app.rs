@@ -210,7 +210,14 @@ fn bench_unit(algo: Algo, start: u64, count: u64) -> WorkUnit {
             preimage: vec![7u8; lucky::FIELDS_LEN + 1],
             height: 1,
         },
-        Algo::Pearlhash => unimplemented!(),
+        Algo::Pearlhash => Work::Pearl {
+            job: Arc::new(crate::pearl::PearlJob {
+                job_id: "bench".into(),
+                header: crate::pearl::reference::kat_header(),
+                height: 1,
+                target: [0u8; 32],
+            }),
+        },
     };
     WorkUnit {
         job_id: "bench".into(),
@@ -231,6 +238,17 @@ pub fn bench(a: &Args, secs: u64) -> Result<Vec<(String, f64)>, String> {
     for mut b in build_backends(a, algo)? {
         // Warm-up, which also gives the backend its first rate.
         b.scan(&bench_unit(algo, 0, b.chunk().min(4096)), &never)?;
+        if algo == Algo::Pearlhash {
+            // Pearl has no nonces: sum each scan's work (rate × its time).
+            let (t0, mut work) = (Instant::now(), 0f64);
+            while t0.elapsed() < Duration::from_secs(secs) {
+                let t = Instant::now();
+                b.scan(&bench_unit(algo, 0, 1), &never)?;
+                work += b.hashrate() * t.elapsed().as_secs_f64();
+            }
+            out.push((b.name(), work / t0.elapsed().as_secs_f64()));
+            continue;
+        }
         // Scrypt nonces are 32-bit: keep every unit inside that space so
         // each counted nonce is really hashed.
         let space = match algo {
@@ -266,7 +284,7 @@ pub struct KatResult {
 pub fn kat(a: &Args) -> Result<Vec<KatResult>, String> {
     let algo = a.algo.ok_or("--algo is required")?;
     if algo == Algo::Pearlhash {
-        return Err("pearlhash --kat: not implemented yet".into());
+        return pearl_kat(a);
     }
     let (data, target, nonce) = match algo {
         Algo::Pearlhash => unreachable!("handled above"),
@@ -321,11 +339,79 @@ pub fn kat(a: &Args) -> Result<Vec<KatResult>, String> {
 }
 
 /// Pearl mines on NVIDIA GPUs through CUDA.
+#[cfg(not(feature = "cuda"))]
 fn pearl_backends(_a: &Args) -> Result<Vec<Box<dyn Backend>>, String> {
-    Err(
-        "this build has no CUDA support: Pearl needs the NVIDIA (CUDA) build of hashhard-miner"
-            .into(),
-    )
+    Err(NO_CUDA.into())
+}
+
+#[cfg(not(feature = "cuda"))]
+fn pearl_kat(_a: &Args) -> Result<Vec<KatResult>, String> {
+    Err(NO_CUDA.into())
+}
+
+#[cfg(not(feature = "cuda"))]
+const NO_CUDA: &str =
+    "this build has no CUDA support: Pearl needs the NVIDIA (CUDA) build of hashhard-miner";
+
+/// CUDA ordinals for Pearl: every device, or the `--device N` ones.
+#[cfg(feature = "cuda")]
+fn pearl_ordinals(a: &Args) -> Result<Vec<(usize, String)>, String> {
+    if a.cpu {
+        return Err("Pearl runs on NVIDIA GPUs only: drop --cpu".into());
+    }
+    let devs = crate::pearl::cuda::cuda_devices()?;
+    if devs.is_empty() {
+        return Err("no CUDA devices found: Pearl needs an NVIDIA GPU".into());
+    }
+    if a.devices.is_empty() {
+        return Ok(devs.into_iter().map(|d| (d.ordinal, d.name)).collect());
+    }
+    a.devices
+        .iter()
+        .map(|s| {
+            let o: usize = s.parse().map_err(|_| {
+                format!("--device {s}: for pearlhash use a CUDA index from --list-devices")
+            })?;
+            devs.iter()
+                .find(|d| d.ordinal == o)
+                .map(|d| (o, d.name.clone()))
+                .ok_or_else(|| format!("--device {o}: no such CUDA device (see --list-devices)"))
+        })
+        .collect()
+}
+
+#[cfg(feature = "cuda")]
+fn pearl_backends(a: &Args) -> Result<Vec<Box<dyn Backend>>, String> {
+    let dims = a.pearl_dims.unwrap_or(crate::pearl::DEFAULT_DIMS);
+    let ords = pearl_ordinals(a)?;
+    thermal_check(a.max_temp, ords.len())?;
+    let mut out: Vec<Box<dyn Backend>> = Vec::new();
+    for (o, _) in ords {
+        let b: Box<dyn Backend> = Box::new(crate::pearl::gpu::PearlGpu::open(o, dims)?);
+        out.push(match a.max_temp {
+            Some(max) => Box::new(Guarded::new(b, max, gpu_reader(), Duration::from_secs(2))),
+            None => b,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "cuda")]
+fn pearl_kat(a: &Args) -> Result<Vec<KatResult>, String> {
+    Ok(pearl_ordinals(a)?
+        .into_iter()
+        .map(|(o, name)| {
+            let (passed, detail) = match crate::pearl::gpu::kat(o) {
+                Ok(d) => (true, d),
+                Err(e) => (false, format!("known-answer test FAILED: {e}")),
+            };
+            KatResult {
+                device: format!("cuda{o} {name}"),
+                passed,
+                detail,
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]

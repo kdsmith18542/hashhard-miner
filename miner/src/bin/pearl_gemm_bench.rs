@@ -42,7 +42,11 @@ fn main() -> Result<(), String> {
         commit_gpu(&dev, buf, rows, d.k, [4; 32])?;
         let el = t.elapsed().as_secs_f64();
         let gb = (rows * d.k) as f64 / 1e9;
-        println!("commit {name}: {gb:.2} GB in {:.1} ms = {:.1} GB/s", el * 1e3, gb / el);
+        println!(
+            "commit {name}: {gb:.2} GB in {:.1} ms = {:.1} GB/s",
+            el * 1e3,
+            gb / el
+        );
     }
     g.run(&dev, &na, &nbt, &d, [3; 32], U256::zero(), false)?; // warm-up
     let macs = (d.m * d.n * d.k) as f64;

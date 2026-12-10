@@ -11,6 +11,8 @@ use zk_pow::v2::api::seed::SeedDerivation;
 pub mod cpu;
 #[cfg(feature = "cuda")]
 pub mod cuda;
+#[cfg(feature = "cuda")]
+pub mod gpu;
 pub mod memory;
 pub mod proof;
 pub mod reference;

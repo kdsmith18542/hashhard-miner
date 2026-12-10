@@ -39,3 +39,11 @@ Bᵀ's commitment depends only on the job (b_seed = H(job_key ‖ hb)), so it
 is paid once per job; per attempt only A's (~4 ms against a ~0.41 s GEMM).
 The chunk kernel reads 16 B per thread at a 1 KiB stride (far below DRAM
 bandwidth); a cooperative shared-memory load is the Task 9 fix if needed.
+
+## Task 8: full attempt (`hashhard-miner --bench --algo pearlhash`)
+
+| Dims | Work/s | Notes |
+|---|---|---|
+| 2560×24576×65536 | 9.59e12 | 20 s; signal + commit A + noise A + GEMM per attempt; Bᵀ once per job |
+
+Per-attempt overhead over the GEMM alone is ~3 %.

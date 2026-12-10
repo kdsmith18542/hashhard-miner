@@ -748,11 +748,16 @@ fn serve_pearl(s: TcpStream, conn: usize, after: PearlAfter, seen: &PearlSubmits
 }
 
 fn mine_pearl(pools: Vec<String>, done: impl Fn() -> bool) -> Arc<Reporter> {
+    mine_pearl_on(Box::new(PearlCpu::new(TEST_DIMS, 2)), pools, done)
+}
+
+fn mine_pearl_on(
+    backend: Box<dyn Backend>,
+    pools: Vec<String>,
+    done: impl Fn() -> bool,
+) -> Arc<Reporter> {
     let (tx, rx) = channel();
-    let rig = Rig::start(
-        vec![Box::new(PearlCpu::new(TEST_DIMS, 2)) as Box<dyn Backend>],
-        tx,
-    );
+    let rig = Rig::start(vec![backend], tx);
     let report = Arc::new(Reporter::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let cfg = PoolConfig {
@@ -772,6 +777,9 @@ fn mine_pearl(pools: Vec<String>, done: impl Fn() -> bool) -> Arc<Reporter> {
     while t.elapsed() < Duration::from_secs(120) && !done() {
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Let in-flight acks reach the reporter (a GPU batch can be ~100 shares
+    // at the mock's every-tile-wins target).
+    std::thread::sleep(Duration::from_millis(500));
     stop.store(true, Ordering::SeqCst);
     client.join().unwrap();
     report
@@ -792,6 +800,22 @@ fn pearl_shares_are_accepted_by_the_plain_mock() {
         "{s:?}"
     );
     assert!(report.accepted() >= 2);
+    assert_eq!(report.rejected(), 0);
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "needs an NVIDIA GPU"]
+fn pearl_gpu_shares_accepted_by_plain_mock() {
+    let gpu = hashhard_miner::pearl::gpu::PearlGpu::open(0, TEST_DIMS).unwrap();
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::Nothing);
+    let report = mine_pearl_on(Box::new(gpu), vec![addr.to_string()], || {
+        accepted(&seen) >= 2
+    });
+    let s = seen.lock().unwrap();
+    assert!(s.iter().filter(|x| x.accepted).count() >= 2, "{s:?}");
+    assert!(s.iter().all(|x| x.accepted), "{s:?}");
+    assert!(report.accepted() >= 2, "pool saw {} accepted, report {}", s.len(), report.accepted());
     assert_eq!(report.rejected(), 0);
 }
 
