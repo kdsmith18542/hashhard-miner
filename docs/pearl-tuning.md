@@ -25,3 +25,17 @@ card's thermal limit: clocks fall from ~2012 to ~1820 MHz, so per-clock
 efficiency is ~51 % of DP4A peak against OneZeroMiner's ~71 %. Task 9 owns
 the rest: inner loop at 2 blocks/SM, register-bank conflicts, barrier cost
 (~25 % in the probes), L2-friendly block rasterisation.
+
+## Task 7: keyed BLAKE3 commitment (`commit_gpu`)
+
+One thread per 1024-byte chunk, then one launch per tree level.
+
+| Matrix | Bytes | Time | GB/s |
+|---|---|---|---|
+| A (2560×65536) | 0.17 GB | 4.2 ms | 39.5 |
+| Bᵀ (24576×65536) | 1.61 GB | 37.0 ms | 43.5 |
+
+Bᵀ's commitment depends only on the job (b_seed = H(job_key ‖ hb)), so it
+is paid once per job; per attempt only A's (~4 ms against a ~0.41 s GEMM).
+The chunk kernel reads 16 B per thread at a 1 KiB stride (far below DRAM
+bandwidth); a cooperative shared-memory load is the Task 9 fix if needed.

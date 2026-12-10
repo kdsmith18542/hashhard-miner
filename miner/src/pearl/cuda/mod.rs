@@ -5,6 +5,7 @@ use cudarc::driver::sys::CUdevice_attribute;
 use cudarc::driver::CudaContext;
 use std::sync::Arc;
 
+pub mod commit;
 pub mod gemm;
 
 include!(concat!(env!("OUT_DIR"), "/pearl_kernels.rs"));

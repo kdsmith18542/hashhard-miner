@@ -1,7 +1,7 @@
 //! GPU-only GEMM throughput bench for Pearl (CUDA build):
 //! `pearl_gemm_bench [seconds] [MxNxK]` — reports MAC/s (= pool work/s).
 
-use hashhard_miner::pearl::cuda::{gemm::Gemm, Device};
+use hashhard_miner::pearl::cuda::{commit::commit_gpu, gemm::Gemm, Device};
 use hashhard_miner::pearl::{Dims, DEFAULT_DIMS};
 use primitive_types::U256;
 use std::time::Instant;
@@ -36,6 +36,14 @@ fn main() -> Result<(), String> {
     let (mut na, mut nbt) = (alloc(d.m * d.k)?, alloc(d.n * d.k)?);
     g.fill(&dev, &mut na, 1)?;
     g.fill(&dev, &mut nbt, 2)?;
+    for (name, buf, rows) in [("A", &na, d.m), ("Bt", &nbt, d.n)] {
+        commit_gpu(&dev, buf, rows, d.k, [4; 32])?; // warm-up
+        let t = Instant::now();
+        commit_gpu(&dev, buf, rows, d.k, [4; 32])?;
+        let el = t.elapsed().as_secs_f64();
+        let gb = (rows * d.k) as f64 / 1e9;
+        println!("commit {name}: {gb:.2} GB in {:.1} ms = {:.1} GB/s", el * 1e3, gb / el);
+    }
     g.run(&dev, &na, &nbt, &d, [3; 32], U256::zero(), false)?; // warm-up
     let macs = (d.m * d.n * d.k) as f64;
     let start = Instant::now();
