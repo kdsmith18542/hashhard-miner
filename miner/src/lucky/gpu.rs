@@ -81,6 +81,7 @@ impl Backend for LuckyGpu {
                     extra: w.extra,
                     nonce: n,
                     hash,
+                    payload: None,
                 })
             })
             .collect())

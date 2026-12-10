@@ -3,12 +3,12 @@
 //! oracle for the GPU kernels, never a mining backend for real pools.
 
 use super::{mining_config, CertVersion, Dims, RANK};
+use pearl_blake3::{blake3_digest, pad_to_chunk_boundary};
 use primitive_types::U256;
 use zk_pow::v2::api::proof::IncompleteBlockHeader;
 use zk_pow::v2::api::proof::MiningConfiguration;
 use zk_pow::v2::api::proof_utils::compute_jackpot_hash;
 use zk_pow::v2::circuit::pearl_noise::compute_noise_for_indices;
-use pearl_blake3::{blake3_digest, pad_to_chunk_boundary};
 
 /// Jackpot words per tile and rotation per fold (zk-pow `pearl_program.rs`).
 const JACKPOT_SIZE: usize = 16;
@@ -82,10 +82,18 @@ pub fn commit_b(job_key: &[u8; 32], bt: &[i8]) -> [u8; 32] {
 pub fn commit(job_key: &[u8; 32], m: &Matrices, hash_b: [u8; 32], v: CertVersion) -> Commit {
     // zk-pow mine.rs compute_commitment_hash_with_offsets (dense case).
     let hash_a = blake3_digest(&pad_to_chunk_boundary(&as_bytes(&m.a)), Some(*job_key));
-    let (ha, hb) = v.seed().bind_roots(&hash_a, &hash_b, m.dims.m as u32, m.dims.n as u32);
+    let (ha, hb) = v
+        .seed()
+        .bind_roots(&hash_a, &hash_b, m.dims.m as u32, m.dims.n as u32);
     let b_seed = blake3_digest(&[&job_key[..], &hb[..]].concat(), None);
     let a_seed = blake3_digest(&[&b_seed[..], &ha[..]].concat(), None);
-    Commit { job_key: *job_key, hash_a, hash_b, a_seed, b_seed }
+    Commit {
+        job_key: *job_key,
+        hash_a,
+        hash_b,
+        a_seed,
+        b_seed,
+    }
 }
 
 /// A + noise_A (m×k) and Bᵀ + noise_Bᵀ (n×k); every value fits i8.
@@ -99,7 +107,9 @@ pub fn noised(m: &Matrices, c: &Commit) -> (Vec<i8>, Vec<i8>) {
         signal
             .iter()
             .zip(noise.iter().flatten())
-            .map(|(&s, &n)| i8::try_from(i16::from(s) + i16::from(n)).expect("noised value fits i8"))
+            .map(|(&s, &n)| {
+                i8::try_from(i16::from(s) + i16::from(n)).expect("noised value fits i8")
+            })
             .collect()
     };
     (add(&m.a, &noise.a), add(&m.bt, &noise.b))
@@ -110,13 +120,14 @@ pub fn noised(m: &Matrices, c: &Commit) -> (Vec<i8>, Vec<i8>) {
 pub fn tiles(d: &Dims) -> Vec<(Vec<usize>, Vec<usize>)> {
     let cfg = mining_config(d);
     // zk-pow mine.rs threads_partition.
-    let partition = |p: &zk_pow::v2::api::proof::PeriodicPattern, total: usize| -> Vec<Vec<usize>> {
-        let base = p.to_list();
-        (0..total as u32)
-            .filter(|&o| p.offset_is_valid(o))
-            .map(|o| base.iter().map(|&i| (o + i) as usize).collect())
-            .collect()
-    };
+    let partition =
+        |p: &zk_pow::v2::api::proof::PeriodicPattern, total: usize| -> Vec<Vec<usize>> {
+            let base = p.to_list();
+            (0..total as u32)
+                .filter(|&o| p.offset_is_valid(o))
+                .map(|o| base.iter().map(|&i| (o + i) as usize).collect())
+                .collect()
+        };
     let row_tiles = partition(&cfg.rows_pattern, d.m);
     let col_tiles = partition(&cfg.cols_pattern, d.n);
     row_tiles
@@ -136,7 +147,11 @@ pub fn tile_jackpot(na: &[i8], nbt: &[i8], d: &Dims, rows: &[usize], cols: &[usi
             let a = &na[r * k + ll - RANK..r * k + ll];
             for (v, &c) in cols.iter().enumerate() {
                 let b = &nbt[c * k + ll - RANK..c * k + ll];
-                let dot: i32 = a.iter().zip(b).map(|(&x, &y)| i32::from(x) * i32::from(y)).sum();
+                let dot: i32 = a
+                    .iter()
+                    .zip(b)
+                    .map(|(&x, &y)| i32::from(x) * i32::from(y))
+                    .sum();
                 let cell = &mut acc[u * cols.len() + v];
                 *cell = cell.wrapping_add(dot);
             }
@@ -152,11 +167,19 @@ pub fn tile_jackpot(na: &[i8], nbt: &[i8], d: &Dims, rows: &[usize], cols: &[usi
 #[must_use]
 pub fn search(m: &Matrices, c: &Commit, bound: U256) -> Option<Hit> {
     let (na, nbt) = noised(m, c);
-    tiles(&m.dims).into_iter().enumerate().find_map(|(tile, (a_rows, b_cols))| {
-        let jp = tile_jackpot(&na, &nbt, &m.dims, &a_rows, &b_cols);
-        (U256::from_little_endian(&compute_jackpot_hash(&jp, c.a_seed)) <= bound)
-            .then_some(Hit { tile, a_rows, b_cols })
-    })
+    tiles(&m.dims)
+        .into_iter()
+        .enumerate()
+        .find_map(|(tile, (a_rows, b_cols))| {
+            let jp = tile_jackpot(&na, &nbt, &m.dims, &a_rows, &b_cols);
+            (U256::from_little_endian(&compute_jackpot_hash(&jp, c.a_seed)) <= bound).then_some(
+                Hit {
+                    tile,
+                    a_rows,
+                    b_cols,
+                },
+            )
+        })
 }
 
 #[cfg(test)]
@@ -189,7 +212,15 @@ pub(crate) mod tests {
         let proof = loop {
             want_attempts += 1;
             let p = zk_pow::v2::mine::try_mine_one(
-                &mut r1, d.m, d.n, d.k, h, cfg, None, false, CertVersion::V3.seed(),
+                &mut r1,
+                d.m,
+                d.n,
+                d.k,
+                h,
+                cfg,
+                None,
+                false,
+                CertVersion::V3.seed(),
             )
             .unwrap();
             if let Some(p) = p {
@@ -210,7 +241,10 @@ pub(crate) mod tests {
             assert!(attempts < want_attempts, "oracle ran past zk-pow's attempt");
         };
         assert_eq!(attempts, want_attempts);
-        assert!(hit.tile > 0 || attempts > 1, "too easy: the very first tile won");
+        assert!(
+            hit.tile > 0 || attempts > 1,
+            "too easy: the very first tile won"
+        );
         assert_eq!(proof.a.row_indices, hit.a_rows);
         assert_eq!(proof.bt.row_indices, hit.b_cols);
     }
@@ -234,7 +268,10 @@ pub(crate) mod tests {
         let d = TEST_DIMS;
         let mut seen = HashSet::new();
         let t = tiles(&d);
-        assert_eq!(t.len(), d.m * d.n / (crate::pearl::ROWS_PATTERN.len() * crate::pearl::COLS_PATTERN.len()));
+        assert_eq!(
+            t.len(),
+            d.m * d.n / (crate::pearl::ROWS_PATTERN.len() * crate::pearl::COLS_PATTERN.len())
+        );
         for (rows, cols) in &t {
             for &r in rows {
                 for &c in cols {

@@ -8,15 +8,17 @@ hashhard-miner: CPU + GPU miner for the HashHard pools (GPL-3.0-only)
   hashhard-miner --algo scrypt    --pool hashhard.cc:3345 --user LTC_ADDR.rig --pass \"doge=D...,soq=sq1...\"
   hashhard-miner --algo scrypt    --pool stratum+ssl://hashhard.cc:3355 --user LTC_ADDR.rig --pass \"doge=D...,soq=sq1...\"
   hashhard-miner --algo luckyhash --pool hashhard.cc:3344 --user LKYL_ADDR.TRL_ADDR.rig
-  hashhard-miner --algo scrypt|luckyhash --bench | --kat   [device flags]
+  hashhard-miner --algo pearlhash --pool stratum+tcp://hashhard.cc:3350 --user PRL_ADDR.rig   (NVIDIA)
+  hashhard-miner --algo scrypt|luckyhash|pearlhash --bench | --kat   [device flags]
   hashhard-miner --list-devices | --autotune [--device N] | --version
 
-pool:     --algo scrypt|luckyhash  --pool [stratum+tcp://|stratum+ssl://]HOST:PORT
+pool:     --algo scrypt|luckyhash|pearlhash  --pool [stratum+tcp://|stratum+ssl://]HOST:PORT
           (repeat for failover)  --user U  --pass P
 devices:  --cpu  --gpu  (both allowed; default: every GPU, else CPU)
           --threads N (CPU)  --device N|P:D (repeatable, see --list-devices)
 safety:   --max-temp C (pause above C, resume at C-5)
 tuning:   --lookup-gap 1|2|4|8  --gpu-threads N (scrypt)   --gpu-batch N (luckyhash)
+          --pearl-dims M,N,K (pearlhash matrix sizes; NVIDIA/CUDA only)
 output:   --json (one {\"v\":1,...} object per line)
 ";
 
@@ -32,6 +34,8 @@ pub struct Args {
     pub threads: Option<usize>,
     pub devices: Vec<String>,
     pub max_temp: Option<i32>,
+    /// Pearl matrix dimensions (`--pearl-dims M,N,K`).
+    pub pearl_dims: Option<crate::pearl::Dims>,
     pub lookup_gap: Option<usize>,
     pub gpu_threads: Option<usize>,
     pub gpu_batch: Option<usize>,
@@ -84,9 +88,10 @@ pub fn parse_args(argv: &[String]) -> Result<Command, CliError> {
                 a.algo = Some(match val()?.as_str() {
                     "scrypt" => Algo::Scrypt,
                     "luckyhash" => Algo::Luckyhash,
+                    "pearlhash" => Algo::Pearlhash,
                     other => {
                         return Err(usage(format!(
-                            "unknown algorithm {other}: use --algo scrypt|luckyhash"
+                            "unknown algorithm {other}: use --algo scrypt|luckyhash|pearlhash"
                         )))
                     }
                 });
@@ -108,6 +113,7 @@ pub fn parse_args(argv: &[String]) -> Result<Command, CliError> {
             "--lookup-gap" => a.lookup_gap = Some(num(val()?)?),
             "--gpu-threads" => a.gpu_threads = Some(num(val()?)?),
             "--gpu-batch" => a.gpu_batch = Some(num(val()?)?),
+            "--pearl-dims" => a.pearl_dims = Some(pearl_dims(&val()?).map_err(usage)?),
             "--json" => a.json = true,
             "--bench" => bench = true,
             "--kat" => kat = true,
@@ -128,7 +134,14 @@ pub fn parse_args(argv: &[String]) -> Result<Command, CliError> {
         return Ok(Command::Autotune(a));
     }
     if a.algo.is_none() {
-        return Err(usage("choose the algorithm: --algo scrypt|luckyhash"));
+        return Err(usage(
+            "choose the algorithm: --algo scrypt|luckyhash|pearlhash",
+        ));
+    }
+    if a.algo == Some(Algo::Pearlhash) && a.cpu && !kat {
+        return Err(usage(
+            "Pearl mines on NVIDIA GPUs only (--cpu is for --kat)",
+        ));
     }
     if bench {
         return Ok(Command::Bench(a));
@@ -143,6 +156,39 @@ pub fn parse_args(argv: &[String]) -> Result<Command, CliError> {
         return Err(usage("--user (your payout address) is required"));
     }
     Ok(Command::Mine(a))
+}
+
+/// `M,N,K` for `--pearl-dims`: M a multiple of the row-pattern period, N of
+/// the column-pattern period, K a multiple of 1024 and at least 16 × rank.
+fn pearl_dims(v: &str) -> Result<crate::pearl::Dims, String> {
+    use crate::pearl::{mining_config, Dims, RANK, TEST_DIMS};
+    let bad = |why: &str| format!("--pearl-dims {v}: {why} (format M,N,K)");
+    let parts: Vec<usize> = v
+        .split(',')
+        .map(|x| x.trim().parse::<usize>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| bad("not three numbers"))?;
+    let [m, n, k] = parts[..] else {
+        return Err(bad("not three numbers"));
+    };
+    let cfg = mining_config(&TEST_DIMS);
+    let (rp, cp) = (
+        cfg.rows_pattern.period() as usize,
+        cfg.cols_pattern.period() as usize,
+    );
+    if m == 0 || m % rp != 0 {
+        return Err(bad(&format!("M must be a positive multiple of {rp}")));
+    }
+    if n == 0 || n % cp != 0 {
+        return Err(bad(&format!("N must be a positive multiple of {cp}")));
+    }
+    if k < 16 * RANK || k % crate::pearl::proof::CHUNK != 0 {
+        return Err(bad(&format!(
+            "K must be a multiple of 1024 and at least {}",
+            16 * RANK
+        )));
+    }
+    Ok(Dims { m, n, k })
 }
 
 /// One OpenCL GPU: `index` across all platforms, and its `platform:device`.
@@ -212,6 +258,61 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn pearlhash_parses() {
+        let Command::Mine(a) = parse_args(&argv(
+            "--algo pearlhash --pool stratum+tcp://hashhard.cc:3350 --user prl1pabc.rig",
+        ))
+        .unwrap() else {
+            panic!("not a mine command")
+        };
+        assert_eq!(a.algo, Some(Algo::Pearlhash));
+        assert_eq!(a.pearl_dims, None);
+    }
+
+    #[test]
+    fn pearlhash_cpu_is_rejected_for_mining() {
+        let e = parse_args(&argv("--algo pearlhash --pool h:1 --user u --cpu")).unwrap_err();
+        assert!(e.msg.contains("NVIDIA GPUs only"), "{}", e.msg);
+        assert!(matches!(
+            parse_args(&argv("--algo pearlhash --cpu --kat")).unwrap(),
+            Command::Kat(_)
+        ));
+    }
+
+    #[test]
+    fn pearl_dims_parse_and_reject_bad_values() {
+        use crate::pearl::Dims;
+        let Command::Bench(a) = parse_args(&argv(
+            "--algo pearlhash --bench --pearl-dims 2560,24576,65536",
+        ))
+        .unwrap() else {
+            panic!("not bench")
+        };
+        assert_eq!(
+            a.pearl_dims,
+            Some(Dims {
+                m: 2560,
+                n: 24576,
+                k: 65536
+            })
+        );
+        for bad in [
+            "2560,24576",
+            "2561,24576,65536",
+            "2560,24577,65536",
+            "2560,24576,1024",
+            "2560,24576,66000",
+            "a,b,c",
+        ] {
+            let e = parse_args(&argv(&format!(
+                "--algo pearlhash --bench --pearl-dims {bad}"
+            )))
+            .unwrap_err();
+            assert!(e.msg.contains("--pearl-dims"), "{bad}: {}", e.msg);
+        }
     }
 
     #[test]

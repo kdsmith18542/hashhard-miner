@@ -16,7 +16,9 @@ pub const CHUNK: usize = 1024;
 #[must_use]
 pub fn leaf_cvs(matrix: &[i8], key: &[u8; 32]) -> Vec<[u8; 32]> {
     let bytes: Vec<u8> = matrix.iter().map(|&x| x as u8).collect();
-    MerkleTree::new(&pad_to_chunk_boundary(&bytes), *key).leaf_hashes().to_vec()
+    MerkleTree::new(&pad_to_chunk_boundary(&bytes), *key)
+        .leaf_hashes()
+        .to_vec()
 }
 
 /// Every layer of the tree over `leaves`, as `MerkleTree::with_chunk_len`
@@ -29,7 +31,13 @@ fn layers(leaves: &[[u8; 32]], key: &[u8; 32]) -> Vec<Vec<[u8; 32]>> {
         let prev = layers.last().expect("layer");
         let next = prev
             .chunks(2)
-            .map(|p| if p.len() == 2 { hasher.parent_cv(&p[0], &p[1]) } else { p[0] })
+            .map(|p| {
+                if p.len() == 2 {
+                    hasher.parent_cv(&p[0], &p[1])
+                } else {
+                    p[0]
+                }
+            })
             .collect();
         layers.push(next);
     }
@@ -53,24 +61,35 @@ pub fn matrix_proof(
     num_rows: usize,
     num_cols: usize,
 ) -> Result<MatrixMerkleProof, String> {
-    if num_cols == 0 || num_cols % CHUNK != 0 {
-        return Err(format!("pearl: k = {num_cols} is not a multiple of {CHUNK}"));
+    if num_cols == 0 || !num_cols.is_multiple_of(CHUNK) {
+        return Err(format!(
+            "pearl: k = {num_cols} is not a multiple of {CHUNK}"
+        ));
     }
     let per_row = num_cols / CHUNK;
     if leaf_cvs.len() != num_rows * per_row || leaf_cvs.len() < 2 {
-        return Err(format!("pearl: {} leaf CVs for a {num_rows}x{num_cols} matrix", leaf_cvs.len()));
+        return Err(format!(
+            "pearl: {} leaf CVs for a {num_rows}x{num_cols} matrix",
+            leaf_cvs.len()
+        ));
     }
     if rows.len() != row_bytes.len() || row_bytes.iter().any(|r| r.len() != num_cols) {
         return Err("pearl: opened rows and row bytes disagree".into());
     }
     let layers = layers(leaf_cvs, key);
-    let unique: BTreeSet<usize> = rows.iter().flat_map(|&r| r * per_row..(r + 1) * per_row).collect();
+    let unique: BTreeSet<usize> = rows
+        .iter()
+        .flat_map(|&r| r * per_row..(r + 1) * per_row)
+        .collect();
     let leaf_indices: Vec<usize> = unique.iter().copied().collect();
     let leaf_data = leaf_indices
         .iter()
         .map(|&leaf| {
             let (row, part) = (leaf / per_row, leaf % per_row);
-            let at = rows.iter().position(|&r| r == row).expect("leaf of an opened row");
+            let at = rows
+                .iter()
+                .position(|&r| r == row)
+                .expect("leaf of an opened row");
             row_bytes[at][part * CHUNK..(part + 1) * CHUNK].to_vec()
         })
         .collect();
@@ -96,7 +115,13 @@ pub fn matrix_proof(
     }
     let root = layers.last().expect("root layer")[0];
     Ok(MatrixMerkleProof {
-        proof: MerkleProof { leaf_data, leaf_indices, total_leaves: leaf_cvs.len(), root, siblings },
+        proof: MerkleProof {
+            leaf_data,
+            leaf_indices,
+            total_leaves: leaf_cvs.len(),
+            root,
+            siblings,
+        },
         row_indices: rows.to_vec(),
     })
 }
@@ -104,34 +129,85 @@ pub fn matrix_proof(
 /// A dense PlainProof from its two openings.
 #[must_use]
 pub fn plain_proof(d: &Dims, a: MatrixMerkleProof, bt: MatrixMerkleProof) -> PlainProof {
-    PlainProof { m: d.m, n: d.n, k: d.k, noise_rank: super::RANK, a, bt, moe: None }
+    PlainProof {
+        m: d.m,
+        n: d.n,
+        k: d.k,
+        noise_rank: super::RANK,
+        a,
+        bt,
+        moe: None,
+    }
 }
 
 /// The proof for an oracle hit (CPU path: tests, `--kat`).
 pub fn oracle_proof(m: &Matrices, job_key: &[u8; 32], hit: &Hit) -> Result<PlainProof, String> {
     let d = m.dims;
     let open = |mat: &[i8], rows: &[usize], num_rows: usize| {
-        let bytes: Vec<Vec<u8>> =
-            rows.iter().map(|&r| mat[r * d.k..(r + 1) * d.k].iter().map(|&x| x as u8).collect()).collect();
-        matrix_proof(&leaf_cvs(mat, job_key), job_key, rows, &bytes, num_rows, d.k)
+        let bytes: Vec<Vec<u8>> = rows
+            .iter()
+            .map(|&r| {
+                mat[r * d.k..(r + 1) * d.k]
+                    .iter()
+                    .map(|&x| x as u8)
+                    .collect()
+            })
+            .collect();
+        matrix_proof(
+            &leaf_cvs(mat, job_key),
+            job_key,
+            rows,
+            &bytes,
+            num_rows,
+            d.k,
+        )
     };
-    Ok(plain_proof(&d, open(&m.a, &hit.a_rows, d.m)?, open(&m.bt, &hit.b_cols, d.n)?))
+    Ok(plain_proof(
+        &d,
+        open(&m.a, &hit.a_rows, d.m)?,
+        open(&m.bt, &hit.b_cols, d.n)?,
+    ))
 }
 
 /// `plain_proof` field of `mining.submit`: base64 of the bincode (fixint)
 /// bytes, zstd-compressed first when the pool chose zstd.
 #[must_use]
 pub fn encode(p: &PlainProof, zstd: bool) -> String {
+    encode_raw(&to_bytes(p), zstd)
+}
+
+/// [`encode`] for PlainProof bytes already serialized (bincode fixint).
+#[must_use]
+pub fn encode_raw(raw: &[u8], zstd: bool) -> String {
     use base64::Engine;
-    use bincode::Options;
-    let raw = bincode::options().with_fixint_encoding().serialize(p).expect("PlainProof serializes");
-    let bytes = if zstd { zstd::encode_all(raw.as_slice(), 3).expect("zstd in memory") } else { raw };
+    let compressed;
+    let bytes = if zstd {
+        compressed = zstd::encode_all(raw, 3).expect("zstd in memory");
+        compressed.as_slice()
+    } else {
+        raw
+    };
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// bincode (fixint) bytes of a PlainProof, as the pool deserializes them.
+#[must_use]
+pub fn to_bytes(p: &PlainProof) -> Vec<u8> {
+    use bincode::Options;
+    bincode::options()
+        .with_fixint_encoding()
+        .serialize(p)
+        .expect("PlainProof serializes")
 }
 
 /// zk-pow's own verifier at the share bits (panics on hostile input are
 /// caught): a share that fails here is a miner bug and is never sent.
-pub fn self_verify(h: &IncompleteBlockHeader, p: &PlainProof, share_bits: u32, v: CertVersion) -> Result<(), String> {
+pub fn self_verify(
+    h: &IncompleteBlockHeader,
+    p: &PlainProof,
+    share_bits: u32,
+    v: CertVersion,
+) -> Result<(), String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         zk_pow::v2::api::verify::verify_plain_proof(h, p, Some(share_bits), v.seed())
     }))
@@ -166,9 +242,18 @@ mod tests {
             let h = test_header();
             let mut r1 = rand::rngs::StdRng::seed_from_u64(7);
             let zk = loop {
-                if let Some(p) =
-                    zk_pow::v2::mine::try_mine_one(&mut r1, d.m, d.n, d.k, h, cfg, None, false, CertVersion::V3.seed())
-                        .unwrap()
+                if let Some(p) = zk_pow::v2::mine::try_mine_one(
+                    &mut r1,
+                    d.m,
+                    d.n,
+                    d.k,
+                    h,
+                    cfg,
+                    None,
+                    false,
+                    CertVersion::V3.seed(),
+                )
+                .unwrap()
                 {
                     break p;
                 }
@@ -188,11 +273,16 @@ mod tests {
 
     fn wire(p: &PlainProof) -> Vec<u8> {
         use bincode::Options;
-        bincode::options().with_fixint_encoding().serialize(p).unwrap()
+        bincode::options()
+            .with_fixint_encoding()
+            .serialize(p)
+            .unwrap()
     }
 
     fn rows_of(m: &[i8], k: usize, rows: &[usize]) -> Vec<Vec<u8>> {
-        rows.iter().map(|&r| m[r * k..(r + 1) * k].iter().map(|&x| x as u8).collect()).collect()
+        rows.iter()
+            .map(|&r| m[r * k..(r + 1) * k].iter().map(|&x| x as u8).collect())
+            .collect()
     }
 
     #[test]
@@ -200,10 +290,20 @@ mod tests {
         use rand::Rng;
         let (rows_n, k) = (256, 2048);
         let mut rng = rand::rngs::StdRng::seed_from_u64(3);
-        let m: Vec<i8> = (0..rows_n * k).map(|_| rng.random_range(-64..=64)).collect();
+        let m: Vec<i8> = (0..rows_n * k)
+            .map(|_| rng.random_range(-64..=64))
+            .collect();
         let key = [9u8; 32];
         let rows = [3usize, 11, 67, 75];
-        let ours = matrix_proof(&leaf_cvs(&m, &key), &key, &rows, &rows_of(&m, k, &rows), rows_n, k).unwrap();
+        let ours = matrix_proof(
+            &leaf_cvs(&m, &key),
+            &key,
+            &rows,
+            &rows_of(&m, k, &rows),
+            rows_n,
+            k,
+        )
+        .unwrap();
         let bytes: Vec<u8> = m.iter().map(|&x| x as u8).collect();
         let tree = MerkleTree::new(&pad_to_chunk_boundary(&bytes), key);
         assert_eq!(tree.leaf_hashes(), leaf_cvs(&m, &key).as_slice());
@@ -221,7 +321,15 @@ mod tests {
     fn matrix_proof_rejects_cols_not_a_chunk_multiple() {
         let m = vec![1i8; 4 * 1000];
         let key = [1u8; 32];
-        assert!(matrix_proof(&leaf_cvs(&m, &key), &key, &[0], &rows_of(&m, 1000, &[0]), 4, 1000).is_err());
+        assert!(matrix_proof(
+            &leaf_cvs(&m, &key),
+            &key,
+            &[0],
+            &rows_of(&m, 1000, &[0]),
+            4,
+            1000
+        )
+        .is_err());
     }
 
     #[test]
@@ -235,7 +343,9 @@ mod tests {
     /// to the encodings this miner produces.
     fn pool_decode(b64: &str) -> Vec<u8> {
         use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
         match bytes.as_slice() {
             [0x28, 0xb5, 0x2f, 0xfd, ..] => zstd::decode_all(bytes.as_slice()).unwrap(),
             _ => bytes,

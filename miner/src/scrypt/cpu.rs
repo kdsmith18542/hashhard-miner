@@ -60,6 +60,7 @@ impl Backend for ScryptCpu {
                                 extra: w.extra,
                                 nonce: n,
                                 hash,
+                                payload: None,
                             });
                         }
                         since += 1;

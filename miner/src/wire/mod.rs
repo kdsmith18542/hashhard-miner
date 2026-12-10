@@ -2,6 +2,7 @@
 
 mod conn;
 pub mod merged_v1;
+pub mod pearl_plain;
 pub mod scrypt_v1;
 
 use crate::backend::{Candidate, Rig};
@@ -19,6 +20,8 @@ pub enum Algo {
     Scrypt,
     /// LuckyHash over the merged V1 dialect (Lucky Lode + Trellis).
     Luckyhash,
+    /// Pearl (PRL) over the plain-proof dialect (HashHard :3350).
+    Pearlhash,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +109,7 @@ pub fn run_pools(
                 let r = match cfg.algo {
                     Algo::Scrypt => scrypt_v1::session(stream, &mut ctx),
                     Algo::Luckyhash => merged_v1::session(stream, &mut ctx),
+                    Algo::Pearlhash => pearl_plain::session(stream, &mut ctx),
                 };
                 match r {
                     Ok(true) => round_productive = true,

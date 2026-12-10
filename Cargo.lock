@@ -739,6 +739,7 @@ dependencies = [
  "pearl-blake3",
  "primitive-types 0.12.2",
  "rand 0.9.5",
+ "rayon",
  "rustls",
  "scrypt",
  "serde_json",

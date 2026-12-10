@@ -56,8 +56,8 @@ every new id as clean).
 |---|---|---|
 | `job_id` | string | Opaque; show it, do not parse it |
 | `clean` | boolean | Old work is retired |
-| `height` | number or null | LuckyHash/merged lane only |
-| `difficulty` | number or null | Scrypt share difficulty only |
+| `height` | number or null | LuckyHash/merged lane and Pearl |
+| `difficulty` | number or null | Scrypt share difficulty; Pearl share work (2^256 / target) |
 
 ### `share`
 
@@ -68,9 +68,18 @@ One submitted share's verdict.
 {"v":1,"event":"share","accepted":false,"detail":"low difficulty share"}
 ```
 
+Pearl (`--algo pearlhash`) shares add `proof_bytes`, the size of the
+submitted PlainProof before compression (absent for other algorithms):
+
+```json
+{"v":1,"event":"share","accepted":true,"detail":"","proof_bytes":1600081}
+```
+
 ### `status`
 
 Periodic per-device counters (about every 30 s).
+For Pearl, `hashrate` is pool work per second (tiles checked × tile size × k,
+the unit OneZeroMiner reports as TH/s).
 
 ```json
 {"v":1,"event":"status","device":"gpu0 GTX 1080","hashrate":485200.0,"accepted":12,"rejected":0,"temp_c":71}

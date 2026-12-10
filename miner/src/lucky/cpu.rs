@@ -111,6 +111,7 @@ impl Backend for LuckyCpu {
                     extra: w.extra,
                     nonce: n,
                     hash,
+                    payload: None,
                 })
             })
             .collect())

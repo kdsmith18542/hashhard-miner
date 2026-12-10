@@ -44,6 +44,11 @@ impl Reporter {
 
     /// A pool verdict on one submitted share.
     pub fn share(&self, accepted: bool, detail: &str) {
+        self.share_sized(accepted, detail, None);
+    }
+
+    /// [`Self::share`] with the size of a Pearl share's proof.
+    pub fn share_sized(&self, accepted: bool, detail: &str, proof_bytes: Option<usize>) {
         let n = if accepted {
             &self.accepted
         } else {
@@ -51,10 +56,7 @@ impl Reporter {
         };
         n.fetch_add(1, Ordering::Relaxed);
         if self.json {
-            println!(
-                "{}",
-                serde_json::json!({"v": 1, "event": "share", "accepted": accepted, "detail": detail})
-            );
+            println!("{}", share_json(accepted, detail, proof_bytes));
         } else if accepted {
             println!("share accepted ({}/{})", self.accepted(), self.rejected());
         } else {
@@ -204,6 +206,17 @@ pub fn status_line(
     s
 }
 
+/// A `share` event; `proof_bytes` only for Pearl shares.
+#[must_use]
+pub fn share_json(accepted: bool, detail: &str, proof_bytes: Option<usize>) -> String {
+    let mut v =
+        serde_json::json!({"v": 1, "event": "share", "accepted": accepted, "detail": detail});
+    if let Some(n) = proof_bytes {
+        v["proof_bytes"] = n.into();
+    }
+    v.to_string()
+}
+
 /// The status as a `--json` line.
 #[must_use]
 pub fn status_json(
@@ -221,6 +234,18 @@ pub fn status_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_json_carries_proof_bytes_only_for_pearl() {
+        let v: serde_json::Value =
+            serde_json::from_str(&share_json(true, "", Some(1_600_081))).unwrap();
+        assert_eq!(v["event"], "share");
+        assert_eq!(v["accepted"], true);
+        assert_eq!(v["proof_bytes"], 1_600_081);
+        let v: serde_json::Value = serde_json::from_str(&share_json(false, "low", None)).unwrap();
+        assert!(v.get("proof_bytes").is_none());
+        assert_eq!(v["detail"], "low");
+    }
 
     #[test]
     fn status_line_format() {

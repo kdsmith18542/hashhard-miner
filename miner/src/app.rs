@@ -57,6 +57,9 @@ fn thermal_check(max_temp: Option<i32>, gpus: usize) -> Result<(), String> {
 }
 
 pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, String> {
+    if algo == Algo::Pearlhash {
+        return pearl_backends(a);
+    }
     if (a.gpu || !a.devices.is_empty()) && !OPENCL {
         return Err(
             "this is the CPU-only build (hashhard-miner-cpu): download hashhard-miner for GPUs"
@@ -77,6 +80,7 @@ pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, Str
             (DeviceSpec::Cpu { threads }, Algo::Scrypt) => {
                 (Box::new(ScryptCpu::new(threads)), cpu_reader())
             }
+            (_, Algo::Pearlhash) => unreachable!("Pearl devices are built by pearl_backends"),
             (DeviceSpec::Cpu { threads }, Algo::Luckyhash) => {
                 (Box::new(LuckyCpu::new(threads)), cpu_reader())
             }
@@ -94,6 +98,7 @@ pub fn build_backends(a: &Args, algo: Algo) -> Result<Vec<Box<dyn Backend>>, Str
 fn open_gpu(a: &Args, g: &GpuInfo, algo: Algo) -> Result<Box<dyn Backend>, String> {
     use crate::scrypt::gpu::{ScryptGpuBackend, Tune};
     Ok(match algo {
+        Algo::Pearlhash => return Err("Pearl runs on CUDA, not OpenCL".into()),
         Algo::Scrypt => {
             let tune = Tune {
                 work_group: 64,
@@ -192,6 +197,7 @@ fn bench_unit(algo: Algo, start: u64, count: u64) -> WorkUnit {
             preimage: vec![7u8; lucky::FIELDS_LEN + 1],
             height: 1,
         },
+        Algo::Pearlhash => unimplemented!(),
     };
     WorkUnit {
         job_id: "bench".into(),
@@ -216,7 +222,7 @@ pub fn bench(a: &Args, secs: u64) -> Result<Vec<(String, f64)>, String> {
         // each counted nonce is really hashed.
         let space = match algo {
             Algo::Scrypt => 1u64 << 32,
-            Algo::Luckyhash => u64::MAX,
+            Algo::Luckyhash | Algo::Pearlhash => u64::MAX,
         };
         let (t0, mut done, mut start) = (Instant::now(), 0u64, 0u64);
         while t0.elapsed() < Duration::from_secs(secs) {
@@ -246,7 +252,11 @@ pub struct KatResult {
 /// known nonce of a real block near it. Returns one result per device.
 pub fn kat(a: &Args) -> Result<Vec<KatResult>, String> {
     let algo = a.algo.ok_or("--algo is required")?;
+    if algo == Algo::Pearlhash {
+        return Err("pearlhash --kat: not implemented yet".into());
+    }
     let (data, target, nonce) = match algo {
+        Algo::Pearlhash => unreachable!("handled above"),
         Algo::Scrypt => {
             let h: [u8; 80] = unhex(scrypt::GENESIS_HEADER)?
                 .try_into()
@@ -295,6 +305,14 @@ pub fn kat(a: &Args) -> Result<Vec<KatResult>, String> {
         });
     }
     Ok(out)
+}
+
+/// Pearl mines on NVIDIA GPUs through CUDA.
+fn pearl_backends(_a: &Args) -> Result<Vec<Box<dyn Backend>>, String> {
+    Err(
+        "this build has no CUDA support: Pearl needs the NVIDIA (CUDA) build of hashhard-miner"
+            .into(),
+    )
 }
 
 #[cfg(test)]

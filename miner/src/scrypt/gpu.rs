@@ -126,6 +126,7 @@ impl Backend for ScryptGpuBackend {
                         extra: w.extra,
                         nonce: n,
                         hash,
+                        payload: None,
                     });
                 }
             }

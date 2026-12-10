@@ -12,6 +12,8 @@ pub enum Work {
     Scrypt { header: [u8; 80] },
     /// A LuckyHash preimage (fields108 || CompactSize || solution) at a height.
     Lucky { preimage: Vec<u8>, height: u64 },
+    /// A Pearl job: each unit is mining attempts, not a nonce range.
+    Pearl { job: Arc<crate::pearl::PearlJob> },
 }
 
 /// One slice of a job for one backend.
@@ -36,6 +38,9 @@ pub struct Candidate {
     pub extra: u64,
     pub nonce: u64,
     pub hash: [u8; 32],
+    /// Pearl: the share's PlainProof (bincode fixint bytes), already
+    /// self-verified. `None` for nonce-based algorithms.
+    pub payload: Option<Arc<[u8]>>,
 }
 
 /// A device that scans nonce ranges.
@@ -80,6 +85,7 @@ pub struct WorkTemplate {
 pub enum TemplateKind {
     Scrypt { header_for: HeaderFn, en2_max: u64 },
     Lucky { preimage: Vec<u8>, height: u64 },
+    Pearl { job: Arc<crate::pearl::PearlJob> },
 }
 
 /// Where one device is inside the current job.
@@ -182,6 +188,7 @@ fn next_unit(
         let nonce = match t.kind {
             TemplateKind::Scrypt { .. } => 0,
             TemplateKind::Lucky { .. } => ((u128::from(i) << 64) / u128::from(n)) as u64,
+            TemplateKind::Pearl { .. } => 0,
         };
         *c = Some(Cursor {
             generation: t.generation,
@@ -226,6 +233,8 @@ fn next_unit(
                 chunk,
             )
         }
+        // Attempts draw fresh random matrices: no space to split or spend.
+        TemplateKind::Pearl { job } => (Work::Pearl { job: job.clone() }, 0, cur.nonce, 1),
     };
     cur.nonce += count;
     Some(WorkUnit {
@@ -304,6 +313,7 @@ mod rig_tests {
                 extra: w.extra,
                 nonce: w.start,
                 hash: [0; 32],
+                payload: None,
             }])
         }
         fn hashrate(&self) -> f64 {

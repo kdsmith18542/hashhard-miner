@@ -6,16 +6,30 @@ use zk_pow::v2::api::seed::SeedDerivation;
 use zk_pow::v2::ffi::plain_proof::PlainProof;
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: pearl_decode_proof FILE.b64");
+    let path = std::env::args()
+        .nth(1)
+        .expect("usage: pearl_decode_proof FILE.b64");
     let b64 = std::fs::read_to_string(&path).expect("read");
-    let raw = base64::engine::general_purpose::STANDARD.decode(b64.trim()).expect("base64");
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .expect("base64");
     let proof = PlainProof::deserialize_compat(&raw).expect("PlainProof");
     let hex = include_str!("../tests/data/header-regtest-h1-76.hex").trim();
-    let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
     let header = IncompleteBlockHeader::from_bytes(&bytes).expect("header");
-    let (_, public) = zk_pow::v2::api::plain_proof::parse_plain_proof(header, &proof, SeedDerivation::Salted).expect("parse");
+    let (_, public) =
+        zk_pow::v2::api::plain_proof::parse_plain_proof(header, &proof, SeedDerivation::Salted)
+            .expect("parse");
     let cfg = &public.mining_config;
-    let verdict = zk_pow::v2::api::verify::verify_plain_proof(&header, &proof, Some(0x207fffff), SeedDerivation::Salted);
+    let verdict = zk_pow::v2::api::verify::verify_plain_proof(
+        &header,
+        &proof,
+        Some(0x207fffff),
+        SeedDerivation::Salted,
+    );
     println!(
         "{}",
         serde_json::json!({
@@ -28,5 +42,7 @@ fn main() {
             "verifies_at_0x207fffff_salted": verdict.is_ok(),
         })
     );
-    if let Err(e) = verdict { eprintln!("verify: {e}"); }
+    if let Err(e) = verdict {
+        eprintln!("verify: {e}");
+    }
 }

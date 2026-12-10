@@ -554,3 +554,329 @@ fn luckyhash_drops_hits_below_a_retargeted_job() {
         "shares below the new target were sent"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Pearl plain-proof dialect (HashHard :3350, hh-stratum pearl_server.rs)
+// ---------------------------------------------------------------------------
+
+use hashhard_miner::pearl::cpu::PearlCpu;
+use hashhard_miner::pearl::TEST_DIMS;
+use zk_pow::v2::api::proof::IncompleteBlockHeader;
+use zk_pow::v2::api::seed::SeedDerivation;
+use zk_pow::v2::ffi::plain_proof::PlainProof;
+
+const PEARL_HEADER: &str = include_str!("data/header-regtest-h1-76.hex");
+/// Saturated share bound: every attempt's first tile is a share.
+const PEARL_EASY_BITS: u32 = 0x207f_ffff;
+/// About one share per 16 tiles at TEST_DIMS (vardiff re-notify test).
+const PEARL_HARD_BITS: u32 = 0x1e04_0000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum PearlAfter {
+    Nothing,
+    /// Ack without `encoding`: the miner must send raw base64.
+    NoZstd,
+    /// Answer the first two submits with stale (21) then low (23).
+    RejectTwo,
+    /// After the first accepted share, re-send job j1 at PEARL_HARD_BITS.
+    Renotify,
+    /// Refuse the wallet at authorize (code 25).
+    BadWallet,
+    /// Close the socket after the first accepted share.
+    Drop,
+}
+
+/// One Pearl submit: connection, job id, accepted, zstd-encoded, meets PEARL_HARD_BITS.
+#[derive(Debug, Clone)]
+struct PearlSubmit {
+    conn: usize,
+    job: String,
+    accepted: bool,
+    zstd: bool,
+    meets_hard: bool,
+}
+
+type PearlSubmits = Arc<Mutex<Vec<PearlSubmit>>>;
+
+fn compact_target_hex(bits: u32) -> String {
+    let exp = (bits >> 24) as usize;
+    let mut t = [0u8; 32];
+    let m = (bits & 0x00ff_ffff).to_be_bytes();
+    for (i, &b) in m[1..].iter().enumerate() {
+        t[32 - exp + i] = b;
+    }
+    t.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pearl_header() -> IncompleteBlockHeader {
+    let hex = PEARL_HEADER.trim();
+    let b: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    IncompleteBlockHeader::from_bytes(&b).unwrap()
+}
+
+fn pearl_notify(job: &str, bits: u32) -> Value {
+    json!({"id": null, "method": "mining.notify", "params": {
+        "header": PEARL_HEADER.trim(), "height": 1, "job_id": job, "target": compact_target_hex(bits)}})
+}
+
+/// (decoded proof, was zstd)
+fn pearl_decode(b64: &str) -> (PlainProof, bool) {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .unwrap();
+    let (raw, z) = match bytes.as_slice() {
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => (zstd::decode_all(bytes.as_slice()).unwrap(), true),
+        _ => (bytes, false),
+    };
+    (PlainProof::deserialize_compat(&raw).unwrap(), z)
+}
+
+fn pearl_verifies(p: &PlainProof, bits: u32) -> bool {
+    zk_pow::v2::api::verify::verify_plain_proof(
+        &pearl_header(),
+        p,
+        Some(bits),
+        SeedDerivation::Salted,
+    )
+    .is_ok()
+}
+
+/// (addr, submits, connect times)
+fn spawn_pearl_pool(after: PearlAfter) -> (SocketAddr, PearlSubmits, Arc<Mutex<Vec<Instant>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen: PearlSubmits = Arc::default();
+    let connects: Arc<Mutex<Vec<Instant>>> = Arc::default();
+    let (s2, c2) = (seen.clone(), connects.clone());
+    std::thread::spawn(move || {
+        for (conn, s) in l.incoming().enumerate() {
+            let Ok(s) = s else { continue };
+            c2.lock().unwrap().push(Instant::now());
+            let seen = s2.clone();
+            std::thread::spawn(move || serve_pearl(s, conn, after, &seen));
+        }
+    });
+    (addr, seen, connects)
+}
+
+fn serve_pearl(s: TcpStream, conn: usize, after: PearlAfter, seen: &PearlSubmits) {
+    let mut w = s.try_clone().unwrap();
+    let mut r = BufReader::new(s);
+    let job = if after == PearlAfter::Drop {
+        format!("c{conn}")
+    } else {
+        "j1".to_string()
+    };
+    let mut bits = vec![PEARL_EASY_BITS];
+    let mut submits = 0;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if r.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let Ok(m) = serde_json::from_str::<Value>(&line) else {
+            return;
+        };
+        let id = m["id"].clone();
+        let p = &m["params"];
+        match m["method"].as_str().unwrap_or("") {
+            "mining.authorize" => {
+                assert!(p.is_object(), "plain dialect uses object params: {m}");
+                if after == PearlAfter::BadWallet {
+                    send(
+                        &mut w,
+                        &json!({"id": id, "result": null, "error": [25, "invalid wallet: needs a prl taproot address", null]}),
+                    );
+                    continue;
+                }
+                assert_eq!(p["wallet"], "prl1ptest", "{m}");
+                assert_eq!(p["worker"], "rig", "{m}");
+                let offers_zstd = p["encoding"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|e| e == "zstd"));
+                let mut ack = json!({"id": id, "result": true, "error": null});
+                if offers_zstd && after != PearlAfter::NoZstd {
+                    ack["encoding"] = json!("zstd");
+                }
+                send(&mut w, &ack);
+                send(&mut w, &pearl_notify(&job, PEARL_EASY_BITS));
+            }
+            "mining.submit" => {
+                submits += 1;
+                let (proof, zstd) = pearl_decode(p["plain_proof"].as_str().unwrap());
+                let job_id = p["job_id"].as_str().unwrap_or("").to_string();
+                let meets_hard = pearl_verifies(&proof, PEARL_HARD_BITS);
+                // Grace: any target sent on this connection is still honoured.
+                let valid = job_id == job && bits.iter().any(|&b| pearl_verifies(&proof, b));
+                let reject = match (after, submits) {
+                    (PearlAfter::RejectTwo, 1) => Some((21, "stale job")),
+                    (PearlAfter::RejectTwo, 2) => Some((23, "low difficulty")),
+                    _ if !valid => Some((26, "invalid proof")),
+                    _ => None,
+                };
+                let accepted = reject.is_none();
+                seen.lock().unwrap().push(PearlSubmit {
+                    conn,
+                    job: job_id,
+                    accepted,
+                    zstd,
+                    meets_hard,
+                });
+                match reject {
+                    Some((code, msg)) => send(
+                        &mut w,
+                        &json!({"id": id, "result": null, "error": [code, msg, null]}),
+                    ),
+                    None => send(&mut w, &json!({"id": id, "result": true, "error": null})),
+                }
+                if accepted && after == PearlAfter::Renotify && bits.len() == 1 {
+                    bits.push(PEARL_HARD_BITS);
+                    send(&mut w, &pearl_notify(&job, PEARL_HARD_BITS));
+                }
+                if accepted && after == PearlAfter::Drop {
+                    return;
+                }
+            }
+            other => panic!("plain dialect: unexpected {other}"),
+        }
+    }
+}
+
+fn mine_pearl(pools: Vec<String>, done: impl Fn() -> bool) -> Arc<Reporter> {
+    let (tx, rx) = channel();
+    let rig = Rig::start(
+        vec![Box::new(PearlCpu::new(TEST_DIMS, 2)) as Box<dyn Backend>],
+        tx,
+    );
+    let report = Arc::new(Reporter::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let cfg = PoolConfig {
+        pools,
+        user: "prl1ptest.rig".into(),
+        pass: String::new(),
+        algo: Algo::Pearlhash,
+        silence: Duration::from_secs(60),
+        failback: Duration::from_secs(600),
+    };
+    let (r2, s2) = (report.clone(), stop.clone());
+    let client = std::thread::spawn(move || {
+        run_pools(&cfg, &rig, &rx, &r2, &s2);
+        rig.stop();
+    });
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(120) && !done() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop.store(true, Ordering::SeqCst);
+    client.join().unwrap();
+    report
+}
+
+fn accepted(s: &PearlSubmits) -> usize {
+    s.lock().unwrap().iter().filter(|x| x.accepted).count()
+}
+
+#[test]
+fn pearl_shares_are_accepted_by_the_plain_mock() {
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::Nothing);
+    let report = mine_pearl(vec![addr.to_string()], || accepted(&seen) >= 2);
+    let s = seen.lock().unwrap();
+    assert!(s.iter().filter(|x| x.accepted).count() >= 2, "{s:?}");
+    assert!(
+        s.iter().all(|x| x.accepted && x.zstd && x.job == "j1"),
+        "{s:?}"
+    );
+    assert!(report.accepted() >= 2);
+    assert_eq!(report.rejected(), 0);
+}
+
+#[test]
+fn pearl_plain_encoding_when_pool_does_not_offer_zstd() {
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::NoZstd);
+    mine_pearl(vec![addr.to_string()], || accepted(&seen) >= 1);
+    let s = seen.lock().unwrap();
+    assert!(s.iter().any(|x| x.accepted), "{s:?}");
+    assert!(
+        s.iter().all(|x| !x.zstd),
+        "zstd sent without the pool choosing it: {s:?}"
+    );
+}
+
+#[test]
+fn pearl_stale_and_low_rejects_are_counted() {
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::RejectTwo);
+    let report = mine_pearl(vec![addr.to_string()], || accepted(&seen) >= 1);
+    assert_eq!(report.rejected(), 2);
+    assert!(report.accepted() >= 1, "session continued after rejects");
+}
+
+/// Review Focus 1: a vardiff re-notify (same job id and header, harder
+/// target) keeps mining the same job; later shares meet the new target.
+#[test]
+fn pearl_vardiff_renotify_keeps_mining_same_job() {
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::Renotify);
+    mine_pearl(vec![addr.to_string()], || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.accepted && x.meets_hard)
+            .count()
+            >= 2
+    });
+    let s = seen.lock().unwrap();
+    assert!(s.iter().all(|x| x.job == "j1" && x.accepted), "{s:?}");
+    assert!(s.iter().filter(|x| x.meets_hard).count() >= 2, "{s:?}");
+}
+
+/// Review Focus 4: a refused wallet ends the session with an error and the
+/// normal backoff, not a hot reconnect loop.
+#[test]
+fn pearl_bad_wallet_authorize_error_ends_session_without_hot_loop() {
+    let (addr, _, connects) = spawn_pearl_pool(PearlAfter::BadWallet);
+    let report = mine_pearl(vec![addr.to_string()], || {
+        connects.lock().unwrap().len() >= 2
+    });
+    let c = connects.lock().unwrap();
+    assert!(c.len() >= 2, "no reconnect at all");
+    assert!(
+        c[1] - c[0] >= Duration::from_millis(900),
+        "reconnected after {:?}",
+        c[1] - c[0]
+    );
+    assert_eq!(report.accepted(), 0);
+}
+
+#[test]
+fn pearl_reconnects_after_pool_drop() {
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::Drop);
+    mine_pearl(vec![addr.to_string()], || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|x| x.conn >= 1 && x.accepted)
+    });
+    let s = seen.lock().unwrap();
+    assert!(s.iter().any(|x| x.conn >= 1 && x.accepted), "{s:?}");
+    assert!(
+        s.iter().all(|x| x.job == format!("c{}", x.conn)),
+        "stale job submitted: {s:?}"
+    );
+}
+
+#[test]
+fn pearl_fails_over_to_second_pool() {
+    let dead = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let (addr, seen, _) = spawn_pearl_pool(PearlAfter::Nothing);
+    mine_pearl(vec![dead.to_string(), addr.to_string()], || {
+        accepted(&seen) >= 1
+    });
+    assert!(accepted(&seen) >= 1);
+}
