@@ -50,6 +50,9 @@ pub struct Supervisor {
     binary: PathBuf,
     stdout: Option<JoinHandle<()>>,
     stderr: Option<JoinHandle<()>>,
+    /// Keeps the spawning thread alive while this supervisor exists (see
+    /// `spawn`); dropping it lets that thread exit.
+    _spawner: Sender<()>,
 }
 
 impl Supervisor {
@@ -100,8 +103,24 @@ impl Supervisor {
                 });
             }
         }
-        let mut child = cmd
-            .spawn()
+        // PR_SET_PDEATHSIG fires when the *thread* that forked the child
+        // exits, not the process. Callers spawn from short-lived workers
+        // (Tauri's blocking pool reaps idle threads after ~10 s), so fork
+        // from a dedicated thread that lives exactly as long as this
+        // supervisor: the miner still dies with the app, never with a worker.
+        let (child_tx, child_rx) = std::sync::mpsc::channel();
+        let (spawner, keep) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("sidecar-spawner".into())
+            .spawn(move || {
+                let _ = child_tx.send(cmd.spawn());
+                // Returns once the supervisor (the only sender) is dropped.
+                let _ = keep.recv();
+            })
+            .map_err(|e| format!("cannot start spawner thread: {e}"))?;
+        let mut child = child_rx
+            .recv()
+            .map_err(|_| "spawner thread exited".to_string())?
             .map_err(|e| format!("cannot start {}: {e}", binary.display()))?;
         let pid = child.id();
         let stdout = child.stdout.take().map(|r| {
@@ -118,6 +137,7 @@ impl Supervisor {
             binary: binary.to_path_buf(),
             stdout,
             stderr,
+            _spawner: spawner,
         })
     }
 
@@ -313,6 +333,28 @@ mod tests {
         // script and exec'ing it.
         std::thread::sleep(Duration::from_millis(10));
         p
+    }
+
+    /// The app spawns from a short-lived worker thread (Tauri's blocking
+    /// pool reaps idle threads). PR_SET_PDEATHSIG fires when the *spawning
+    /// thread* exits, so the miner must outlive the thread that started it.
+    #[cfg(unix)]
+    #[test]
+    fn child_outlives_the_thread_that_spawned_it() {
+        let dir = std::env::temp_dir().join(format!("hh-app-pdeath-{}", std::process::id()));
+        let bin = script(&dir, "sleep 30");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut sup =
+            std::thread::spawn(move || Supervisor::spawn(&bin, &profile(), "", None, tx).unwrap())
+                .join()
+                .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            sup.is_running().unwrap(),
+            "sidecar died with its spawning thread"
+        );
+        sup.stop().unwrap();
+        assert!(!sup.is_running().unwrap());
     }
 
     #[test]
