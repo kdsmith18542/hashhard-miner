@@ -6,6 +6,7 @@ use primitive_types::U256;
 use zk_pow::v2::api::proof::{IncompleteBlockHeader, MMAType, MiningConfiguration, PeriodicPattern};
 use zk_pow::v2::api::seed::SeedDerivation;
 
+pub mod proof;
 pub mod reference;
 
 /// Noise rank and jackpot fold interval (the rank-128 softfork minimum).
