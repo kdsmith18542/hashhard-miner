@@ -38,3 +38,7 @@ rayon = "1"
 # MIT OR Apache-2.0. Driver API only (CUDA 12.0 level), dynamically loaded;
 # `nvrtc` is enabled for its Ptx type only (nvrtc itself is never called).
 cudarc = { version = "=0.19.10", optional = true, default-features = false, features = ["std", "driver", "nvrtc", "cuda-12000", "dynamic-loading"] }
+
+[[bin]]
+name = "pearl_gemm_bench"
+required-features = ["cuda"]

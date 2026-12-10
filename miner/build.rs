@@ -8,6 +8,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=kernels/pearl");
+    println!("cargo:rerun-if-env-changed=PEARL_NVCC_FLAGS");
     if std::env::var_os("CARGO_FEATURE_CUDA").is_none() {
         return;
     }
@@ -29,6 +30,11 @@ fn main() {
             .args(["--fatbin", "-O3", "-std=c++17", "-lineinfo"])
             .args(["-gencode", "arch=compute_61,code=sm_61"])
             .args(["-gencode", "arch=compute_61,code=compute_61"])
+            .args(
+                std::env::var("PEARL_NVCC_FLAGS")
+                    .unwrap_or_default()
+                    .split_whitespace(),
+            )
             .arg("-I")
             .arg(&dir)
             .arg("-o")
