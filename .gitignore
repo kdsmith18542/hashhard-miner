@@ -5,3 +5,6 @@ app/src-tauri/gen/
 
 app/src-tauri/bin/
 app/dist/
+
+.superpowers/
+miner/tests/data/pearl-ozm-proof.b64
