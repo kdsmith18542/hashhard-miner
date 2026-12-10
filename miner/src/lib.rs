@@ -5,6 +5,7 @@ pub mod backend;
 pub mod cli;
 pub mod hex;
 pub mod lucky;
+pub mod pearl;
 pub mod report;
 pub mod scrypt;
 pub mod thermal;
