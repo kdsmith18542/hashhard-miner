@@ -176,3 +176,42 @@ full 30-minute pool run uncapped. With `nvidia-smi -pl 150` the rotated
 kernel was stable (10.5 vs 9.9 TH/s for unrotated at the same cap), but a
 miner that needs a power cap to stay up is not worth 6 %. Revisit only with
 a built-in power or clock limit.
+
+### CUTLASS 2.11 Pascal int8 GEMM vs `pearl_gemm_h` (2026-12-11)
+
+Question: does an open (BSD-3) kernel get near OneZeroMiner's ~81 % of DP4A
+peak? CUTLASS v2.11.0 (66d9cdd, shallow clone, header-only), device-level
+`cutlass::gemm::device::Gemm<int8 RowMajor, int8 ColumnMajor, int8 RowMajor,
+int32, OpClassSimt, Sm61, TB, Warp, GemmShape<1,1,4>, LinearCombinationClamp,
+2 stages>`, alignment 4: both operands k-contiguous, as in our K-panel
+layout. The five tile shapes CUTLASS ships for Sm61 int8 (default config,
+`simt_int8_igemm_sm61_perf.cu`, `simt_int8_igemm_sm61.cu`). Shape
+2560×24576×65536, 15 s each, GTX 1080 at the 150 W power limit, nvcc 12.0
+`-O3 -arch sm_61`. Harness and counter: `/mnt/data/block/cutlass-bench/`
+(`igemm_sm61.cu`, `bank.py`). Peak = 20 SM × 128 × 4 MAC × SM clock.
+
+| Kernel (threadblock / warp) | MAC/s | SM MHz | % of peak | Regs | Spills | IDP4A bank conflicts (reuse-aware) |
+|---|---|---|---|---|---|---|
+| `pearl_gemm_h` (ours, 128×128 block, 8×8 per thread) | 1.00–1.02e13 | ~1770 | 55 % | 128 | 0 | 53 % |
+| CUTLASS 128×128×32 / 32×64×32 (default) | 4.13e12 | ~2010 | 20 % | 118 | 0 | 10 % |
+| CUTLASS 128×256×32 / 64×64×32 (perf test) | 6.11e12 | ~1980 | 30 % | 212 | 0 | 11 % |
+| CUTLASS 256×128×64 / 64×64×64 | **7.57e12** | ~1920 | 38 % | 222 | 0 | 12 % |
+| CUTLASS 256×256×16 / 128×64×16 | 3.65e11 | — | 2 % | 255 | 1968 B | 53 % |
+| CUTLASS 64×64×16 / 64×64×16 (1 warp) | 1.15e12 | — | 6 % | 213 | 0 | 12 % |
+
+(Clock and percent are from the power log's per-section averages; the two
+slowest configs ran too briefly to separate. Bank-conflict column: IDP4A
+whose distinct source registers share a bank, not counting an operand
+served from the reuse cache; this rule reproduces our earlier 53 % for
+`pearl_gemm_h`.) GPU max 67 °C, CPU max 70.1 °C during the whole run.
+
+**Result: no.** The best CUTLASS configuration reaches 38 % of DP4A peak,
+about 75 % of `pearl_gemm_h`, nowhere near OneZeroMiner's ~81 %. CUTLASS's
+register allocation is much better for banks (10–12 % conflicts vs our
+53 %, with large per-thread tiles at 212–222 registers), so bank conflicts
+are not what holds it back: its 2-stage `MmaPipelined` Simt mainloop
+(shared-memory round trips, barriers, and a lower-occupancy 1-block-per-SM
+shape) costs more than the conflicts it avoids. Taking CUTLASS as-is would
+make the miner slower; the useful hint is its register layout (warp tile
+64×64, 8×8 per thread with A/B fragments placed in distinct banks), which
+could inform a hand-scheduled inner loop.
