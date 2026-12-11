@@ -141,3 +141,24 @@ and from register renaming has now been measured; what remains is
 hand-scheduled SASS for the whole inner loop (instruction order, register
 allocation and control codes together), a multi-week effort with an
 uncertain result.
+
+### Not a Pascal limit; B k-word rotation (2026-12-11)
+
+- Raw IDP4A on the GTX 1080 (independent accumulators, no memory, plain
+  CUDA): **1.82e13 MAC/s** at ~1960 MHz, 91 % of 20 × 128 × 4 × clock.
+  OneZeroMiner's ~14 TH/s is ~76 % of that; the hardware is not the limit.
+- Standalone copy of the inner loop (shared memory → 8×8 accumulators, 128
+  registers, 2 blocks/SM, no global loads or barriers): 1.58e13 as written,
+  **1.71e13** with B's k-words rotated by two (A word w in register bank w,
+  B in bank w+2): conflicts 39 % → 9 %. The inner loop itself is close to
+  peak; the rest of the gap is the stage around it (loads, stores, barrier).
+- Shipped: Bᵀ's K-panel copy is written rotated once per job
+  (`pearl_noise_apply`/`pearl_panelize` `rot`), every GEMM kernel pairs
+  against it, `unpanel` undoes it for the oracle. No per-stage cost.
+  GEMM **1.150–1.171e13** (from 1.074–1.098e13, 15 s alternated runs);
+  `hashhard-miner --bench` **11.41 TH/s** (from 10.2). KAT and the
+  oracle tests pass.
+- Remaining IDP4A conflicts (31 %) are worth ≤ 2–5 % (timing probe
+  1.196e13); with B streamed through one register quad a correct order
+  cannot go below 25 %, so hand-scheduling the inner loop is worth ~1–2 %.
+  The next lever is the stage structure, not the inner loop.

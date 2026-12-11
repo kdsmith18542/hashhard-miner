@@ -123,13 +123,14 @@ impl Gemm {
         dst: &mut CudaSlice<i8>,
         rows: usize,
         k: usize,
+        rotate: bool,
     ) -> Result<(), String> {
         if src.len() < rows * k || dst.len() < rows * k || !k.is_multiple_of(PANEL_K) {
             return Err("pearl GPU: bad panelize sizes".into());
         }
-        let (r, kk) = (rows as i32, k as i32);
+        let (r, kk, rot) = (rows as i32, k as i32, i32::from(rotate));
         let mut b = dev.stream.launch_builder(&self.panelize);
-        b.arg(src).arg(dst).arg(&r).arg(&kk);
+        b.arg(src).arg(dst).arg(&r).arg(&kk).arg(&rot);
         let cfg = LaunchConfig {
             grid_dim: (1024, 1, 1),
             block_dim: (256, 1, 1),
@@ -249,13 +250,13 @@ mod tests {
 
     fn panelized(dev: &Device, na: &[i8], nbt: &[i8], d: &Dims) -> (CudaSlice<i8>, CudaSlice<i8>) {
         let g = Gemm::new(dev).unwrap();
-        let up = |v: &[i8], rows| {
+        let up = |v: &[i8], rows, rotate| {
             let src = dev.stream.clone_htod(v).unwrap();
             let mut dst = dev.stream.alloc_zeros::<i8>(v.len()).unwrap();
-            g.panelize(dev, &src, &mut dst, rows, d.k).unwrap();
+            g.panelize(dev, &src, &mut dst, rows, d.k, rotate).unwrap();
             dst
         };
-        (up(na, d.m), up(nbt, d.n))
+        (up(na, d.m, false), up(nbt, d.n, true))
     }
 
     #[test]

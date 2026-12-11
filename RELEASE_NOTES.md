@@ -9,7 +9,7 @@ source: https://github.com/kdsmith18542/hashhard-miner. No dev fee, no telemetry
   `stratum+tcp://hashhard.cc:3350` with our own CUDA DP4A kernel, sending
   plain proofs that are checked on the CPU first. Pascal (GTX 10xx) only in
   this release; other generations run but are untested. GTX 1080: about
-  10.2 TH/s (OneZeroMiner 1.8.7: about 14 TH/s on the same card). The desktop
+  11.4 TH/s (OneZeroMiner 1.8.7: about 14 TH/s on the same card). The desktop
   app has a Pearl profile type and a "Pearl 3350" preset.
 
 - **Stratum TLS:** `--pool stratum+ssl://host:port` (also `stratum+tls://`)

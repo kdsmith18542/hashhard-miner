@@ -94,11 +94,11 @@ pearl_gemm(const int8_t *__restrict__ A, const int8_t *__restrict__ Bt, int m, i
                 const int4 b = Bs[buf][h][lc0 + 8 * j];
 #pragma unroll
                 for (int i = 0; i < 8; i++) {
-                    int c = acc[i][j];
-                    c = __dp4a(a[i].x, b.x, c);
-                    c = __dp4a(a[i].y, b.y, c);
-                    c = __dp4a(a[i].z, b.z, c);
-                    c = __dp4a(a[i].w, b.w, c);
+                    int c = acc[i][j];  // B is k-word rotated (pearl_panelize)
+                    c = __dp4a(a[i].x, b.z, c);
+                    c = __dp4a(a[i].y, b.w, c);
+                    c = __dp4a(a[i].z, b.x, c);
+                    c = __dp4a(a[i].w, b.y, c);
                     acc[i][j] = c;
                 }
             }
@@ -168,11 +168,14 @@ __device__ __forceinline__ void h_chunk(int (&acc)[8][8], const int4 *as, const 
         const int4 b = bs[lc0 + 8 * j];
 #pragma unroll
         for (int i = 0; i < 8; i++) {
+            // B's K-panel copy stores each 16-byte chunk's words rotated by
+            // two (pearl_panelize / pearl_noise_apply with rot), so A word w
+            // (register bank w) meets B in bank w+2: fewer bank conflicts.
             int c = acc[i][j];
-            c = __dp4a(a[i].x, b.x, c);
-            c = __dp4a(a[i].y, b.y, c);
-            c = __dp4a(a[i].z, b.z, c);
-            c = __dp4a(a[i].w, b.w, c);
+            c = __dp4a(a[i].x, b.z, c);
+            c = __dp4a(a[i].y, b.w, c);
+            c = __dp4a(a[i].z, b.x, c);
+            c = __dp4a(a[i].w, b.y, c);
             acc[i][j] = c;
         }
     }
@@ -283,15 +286,18 @@ extern "C" __global__ void __launch_bounds__(256, 2) pearl_gemm_h(GEMM_H_ARGS) {
 extern "C" __global__ void __launch_bounds__(512, 1) pearl_gemm_h256(GEMM_H_ARGS) { gemm_h<256>(GEMM_H_PASS); }
 
 // Row-major (rows x k) -> K-panel layout; one thread per 16 bytes.
+// K-panel layout; rot (Bᵀ only) rotates each 16-byte chunk's words by two,
+// the order the GEMM kernels pair against A.
 extern "C" __global__ void pearl_panelize(const int8_t *__restrict__ src, int8_t *__restrict__ dst,
-                                          int rows, int k) {
+                                          int rows, int k, int rot) {
     const unsigned long long chunks = (unsigned long long)rows * (k / 16);
     for (unsigned long long i = blockIdx.x * (unsigned long long)blockDim.x + threadIdx.x; i < chunks;
          i += (unsigned long long)gridDim.x * blockDim.x) {
         const int r = (int)(i / (k / 16));
         const int kk = (int)(i % (k / 16)) * 16;
+        const int4 v = *(const int4 *)(src + (size_t)r * k + kk);
         *(int4 *)(dst + (size_t)(kk / PK) * rows * PK + (size_t)r * PK + kk % PK) =
-            *(const int4 *)(src + (size_t)r * k + kk);
+            rot ? make_int4(v.z, v.w, v.x, v.y) : v;
     }
 }
 
