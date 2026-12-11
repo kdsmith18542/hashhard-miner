@@ -103,3 +103,22 @@ limit 80, the card's stock thermal target). Earlier the same day: 26/26
 accepted in 10 min (CLI) and two GUI start/stop runs with accepted shares.
 Pool-side work rate not yet compared. Still to do: the full 30-min run and the
 pool-side rate check.
+
+## SASS level (CuAssembler 96a9f72, 2026-12-11)
+
+`PEARL_MODULE_<STEM>=file.cubin` loads a module in place of the embedded one.
+CuAssembler round-trips `gemm_dp4a` with identical SASS (1.08–1.10e13, same as
+embedded).
+
+| Variant | MAC/s | Finding |
+|---|---|---|
+| probe: every IDP4A bank conflict removed (wrong results) | 1.223e13 | conflicts cost ~12 % |
+| B k-words rotated by 2 in shared memory (correct) | 1.05–1.10e13 | conflicts 53 % → 35 %, but the store-side permute costs more; reverted |
+
+The +12 % is not reachable correctly at 128 registers: ptxas streams each B
+column quad through one register quad, so A is never reused and every
+accumulator meets A's word in all four banks, a floor of 25 % conflicts for
+any correct order or renaming (estimated +2–3 % at best). Reaching OneZeroMiner
+(~81 % of DP4A peak per clock) needs a different kernel shape: both fragment
+sets live (e.g. one 256-thread block per SM at up to 255 registers, larger
+per-thread tile), which also halves shared-memory traffic per MAC.

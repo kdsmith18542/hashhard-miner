@@ -63,8 +63,16 @@ impl Device {
             .iter()
             .find(|(s, _)| *s == stem)
             .ok_or_else(|| format!("cuda: no embedded kernel {stem}"))?;
+        // Tuning hook: PEARL_MODULE_<STEM>=file.cubin loads that module in
+        // place of the embedded one (e.g. a SASS-edited gemm_dp4a).
+        let var = format!("PEARL_MODULE_{}", stem.to_ascii_uppercase());
+        let bin = match std::env::var_os(&var) {
+            Some(path) => std::fs::read(&path)
+                .map_err(|e| format!("{var}={}: {e}", path.to_string_lossy()))?,
+            None => bin.to_vec(),
+        };
         self.ctx
-            .load_module(cudarc::nvrtc::Ptx::from_binary(bin.to_vec()))
+            .load_module(cudarc::nvrtc::Ptx::from_binary(bin))
             .map_err(driver_error)
     }
 
