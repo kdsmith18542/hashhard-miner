@@ -27,15 +27,13 @@ fn words(b: &[u8; 32]) -> [u32; 8] {
     std::array::from_fn(|i| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()))
 }
 
-/// Row-major copy of a K-panel buffer (see `Gemm::panelize`); `rotated`
-/// undoes Bᵀ's word rotation (each 16-byte chunk's words rotated by two).
-fn unpanel(p: &[i8], rows: usize, k: usize, rotated: bool) -> Vec<i8> {
+/// Row-major copy of a K-panel buffer (see `Gemm::panelize`).
+fn unpanel(p: &[i8], rows: usize, k: usize) -> Vec<i8> {
     let pk = super::gemm::PANEL_K;
     let mut out = vec![0i8; rows * k];
     for r in 0..rows {
         for kk in 0..k {
-            let src = if rotated { kk ^ 8 } else { kk };
-            out[r * k + kk] = p[(src / pk) * rows * pk + r * pk + src % pk];
+            out[r * k + kk] = p[(kk / pk) * rows * pk + r * pk + kk % pk];
         }
     }
     out
@@ -178,14 +176,7 @@ impl Attempt {
             (&self.a, &mut self.na)
         };
         let mut l = s.launch_builder(&self.k.apply);
-        let rot = i32::from(b);
-        l.arg(sig)
-            .arg(&*e)
-            .arg(&*perm)
-            .arg(out)
-            .arg(&rows)
-            .arg(&kk)
-            .arg(&rot);
+        l.arg(sig).arg(&*e).arg(&*perm).arg(out).arg(&rows).arg(&kk);
         let cfg = LaunchConfig {
             grid_dim: (2048, 1, 1),
             block_dim: (256, 1, 1),
@@ -338,18 +329,8 @@ impl Attempt {
         let s = &self.dev.stream;
         let d = self.d;
         Ok((
-            unpanel(
-                &s.clone_dtoh(&self.na).map_err(driver_error)?,
-                d.m,
-                d.k,
-                false,
-            ),
-            unpanel(
-                &s.clone_dtoh(&self.nbt).map_err(driver_error)?,
-                d.n,
-                d.k,
-                true,
-            ),
+            unpanel(&s.clone_dtoh(&self.na).map_err(driver_error)?, d.m, d.k),
+            unpanel(&s.clone_dtoh(&self.nbt).map_err(driver_error)?, d.n, d.k),
         ))
     }
 }

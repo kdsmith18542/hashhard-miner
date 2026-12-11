@@ -108,7 +108,7 @@ extern "C" __global__ void pearl_perm(const uint32_t *__restrict__ label, const 
 // One thread per 16 bytes.
 extern "C" __global__ void pearl_noise_apply(const int8_t *__restrict__ sig, const int8_t *__restrict__ e,
                                              const uint32_t *__restrict__ perm, int8_t *__restrict__ out,
-                                             unsigned int rows, unsigned int k, int rot) {
+                                             unsigned int rows, unsigned int k) {
     const unsigned long long chunks = (unsigned long long)rows * (k / 16);
     for (unsigned long long c = blockIdx.x * (unsigned long long)blockDim.x + threadIdx.x; c < chunks;
          c += (unsigned long long)gridDim.x * blockDim.x) {
@@ -130,9 +130,7 @@ extern "C" __global__ void pearl_noise_apply(const int8_t *__restrict__ sig, con
             }
             ow[q] = x;
         }
-        // rot (Bᵀ only): words rotated by two within the chunk, the order
-        // the GEMM kernels pair against A.
         *(uint4 *)(out + (size_t)(kk / PK) * rows * PK + (size_t)r * PK + kk % PK) =
-            rot ? make_uint4(ow[2], ow[3], ow[0], ow[1]) : make_uint4(ow[0], ow[1], ow[2], ow[3]);
+            make_uint4(ow[0], ow[1], ow[2], ow[3]);
     }
 }
