@@ -122,3 +122,22 @@ any correct order or renaming (estimated +2–3 % at best). Reaching OneZeroMine
 (~81 % of DP4A peak per clock) needs a different kernel shape: both fragment
 sets live (e.g. one 256-thread block per SM at up to 255 registers, larger
 per-thread tile), which also halves shared-memory traffic per MAC.
+
+### Full tile per thread, one block per SM (2026-12-11)
+
+`pearl_gemm_r`: whole 8×16 tile per thread (240 registers, no spills),
+128×256 block of 256 threads, with the register pipeline. Correct (GEMM
+tests pass) but slower: 1.03e13 vs 1.07–1.09e13 for `pearl_gemm_h` (15 s
+runs, alternated). Its compute-only ceiling (global loads removed) is
+1.07e13, against 1.35e13 for the half-tile kernel, and removing every bank
+conflict (timing probe) adds only 1.5 % (1.053e13). At 8 warps per SM the
+shared-memory latency and barriers are not hidden; making it pay off would
+need the next chunk's fragments loaded into registers during the current
+chunk (no registers left at 240) or hand-scheduled SASS. Not kept.
+
+**Where this leaves the gap:** `pearl_gemm_h` stays the default
+(~1.09e13 GEMM, ~10.2–10.8 TH/s mining). Every lever reachable from CUDA C
+and from register renaming has now been measured; what remains is
+hand-scheduled SASS for the whole inner loop (instruction order, register
+allocation and control codes together), a multi-week effort with an
+uncertain result.
