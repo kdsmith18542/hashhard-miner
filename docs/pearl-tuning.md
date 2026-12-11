@@ -101,8 +101,30 @@ reported; one pool-side connection reset, reconnected in 1 s on the same job.
 CPU 72.9 °C avg / 74.2 max (plan limit 70); GPU 80.6 °C avg / 83 max (plan
 limit 80, the card's stock thermal target). Earlier the same day: 26/26
 accepted in 10 min (CLI) and two GUI start/stop runs with accepted shares.
-Pool-side work rate not yet compared. Still to do: the full 30-min run and the
-pool-side rate check.
+
+**Mainnet, full 30 min (2026-12-11, 16:02:33–16:32:33Z, worker
+`gtx1080-old`, the code that ships: 3fbdadc, identical kernels to the
+revert a54e25b):** 61 accepted, 0 rejected, one pool-side connection reset
+(right after the first vardiff re-notify; reconnected in 1 s, cause not in
+the pool's log). Miner-reported average 9.81 TH/s; pool-side credited work
+(sum of `work_for_bits(share_bits)` in the Pearl ledger over the window)
+1.676e16 / 1800 s = 9.31 TH/s, **−5 %**, inside the 10 % bound. The card ran
+at its default 215 W for the first 9 minutes (GPU max 85 °C, sustained
+82–84 °C at the stock thermal target, fan 100 %) and at 150 W after that;
+CPU max 76.9 °C.
+
+Against the plan's Step 2: pool-side rate met; 0 rejected met; 61 accepted
+below the plan's 80 (the pool's vardiff targets about 2 shares a minute, so
+80 in 30 min is not reachable at any hashrate; the count is set by the pool,
+not the miner); GPU ≤ 80 °C and CPU ≤ 70 °C not met uncapped. The GTX 1080
+holds its own 83 °C thermal target; operators who want it cooler should set
+a power limit (`nvidia-smi -pl 150`: 71 °C max, about 6 % less hashrate).
+
+A faster kernel (B k-word rotation, below) hard-crashed the test PC twice at
+215 W and was reverted. Same check at 150 W on that kernel (17:01–17:31Z,
+59/0): miner 10.52 TH/s, pool 7.47 TH/s (−29 %, 59 shares; the
+Poisson spread at this count is ±13 % per σ, so one window this short is a
+loose check).
 
 ## SASS level (CuAssembler 96a9f72, 2026-12-11)
 
