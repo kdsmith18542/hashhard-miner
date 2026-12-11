@@ -690,7 +690,7 @@ fn serve_pearl(s: TcpStream, conn: usize, after: PearlAfter, seen: &PearlSubmits
                 if after == PearlAfter::BadWallet {
                     send(
                         &mut w,
-                        &json!({"id": id, "result": null, "error": [25, "invalid wallet: needs a prl taproot address", null]}),
+                        &json!({"id": id, "result": null, "error": {"code": 25, "msg": "invalid wallet: needs a prl taproot address"}}),
                     );
                     continue;
                 }
@@ -730,7 +730,7 @@ fn serve_pearl(s: TcpStream, conn: usize, after: PearlAfter, seen: &PearlSubmits
                 match reject {
                     Some((code, msg)) => send(
                         &mut w,
-                        &json!({"id": id, "result": null, "error": [code, msg, null]}),
+                        &json!({"id": id, "result": null, "error": {"code": code, "msg": msg}}),
                     ),
                     None => send(&mut w, &json!({"id": id, "result": true, "error": null})),
                 }

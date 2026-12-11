@@ -17,12 +17,32 @@ pub(crate) fn driver_error(e: impl std::fmt::Display) -> String {
 
 pub use super::CudaInfo;
 
+const NO_DRIVER: &str =
+    "no CUDA driver (libcuda) found: Pearl needs an NVIDIA GPU and driver";
+
+/// `Err(one line)` when the driver library is absent.
+fn require_driver(present: bool) -> Result<(), String> {
+    if present {
+        Ok(())
+    } else {
+        Err(NO_DRIVER.to_string())
+    }
+}
+
+/// Checks for libcuda before any cudarc driver call: cudarc panics (and the
+/// default hook prints a multi-line trace) when it cannot load it.
+fn driver_present() -> Result<(), String> {
+    // SAFETY: only tries to dlopen the driver library by name and drops it.
+    require_driver(unsafe { cudarc::driver::sys::is_culib_present() })
+}
+
 /// Every CUDA device, or why there are none.
 pub fn cuda_devices() -> Result<Vec<CudaInfo>, String> {
-    // cudarc panics when libcuda cannot be loaded: turn that into an error.
+    driver_present()?;
+    // Belt and braces: a load failure after the check still becomes an error.
     let count = std::panic::catch_unwind(CudaContext::device_count)
         .map_err(|_| {
-            "no CUDA driver (libcuda.so) found: Pearl needs an NVIDIA GPU and driver".to_string()
+            NO_DRIVER.to_string()
         })?
         .map_err(driver_error)?;
     (0..count as usize)
@@ -50,8 +70,9 @@ pub struct Device {
 
 impl Device {
     pub fn open(ordinal: usize) -> Result<Self, String> {
+        driver_present()?;
         let ctx = std::panic::catch_unwind(|| CudaContext::new(ordinal))
-            .map_err(|_| "no CUDA driver (libcuda.so) found".to_string())?
+            .map_err(|_| NO_DRIVER.to_string())?
             .map_err(driver_error)?;
         let stream = ctx.default_stream();
         Ok(Self { ctx, stream })
@@ -89,6 +110,15 @@ impl Device {
 mod tests {
     use super::*;
     use cudarc::driver::PushKernelArg;
+
+    /// Review Focus 2: no driver is a one-line error, decided before any
+    /// cudarc call (cudarc's own load failure panics and prints a trace).
+    #[test]
+    fn missing_driver_is_one_line_error() {
+        let e = require_driver(false).unwrap_err();
+        assert!(e.contains("no CUDA driver") && !e.contains('\n'), "{e}");
+        assert!(require_driver(true).is_ok());
+    }
 
     #[test]
     #[ignore = "needs an NVIDIA GPU"]

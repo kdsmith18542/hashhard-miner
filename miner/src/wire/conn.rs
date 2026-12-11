@@ -217,6 +217,7 @@ pub(crate) fn error_text(m: &Value) -> String {
             .to_string(),
         Value::Object(o) => o
             .get("message")
+            .or_else(|| o.get("msg"))
             .and_then(Value::as_str)
             .unwrap_or("rejected")
             .to_string(),
@@ -271,6 +272,15 @@ mod tests {
         assert_eq!(
             error_text(&json!({"error": null, "result": false})),
             "rejected"
+        );
+    }
+
+    /// The HashHard Pearl pool (plain dialect) sends `{"code", "msg"}`.
+    #[test]
+    fn error_text_reads_pearl_pool_msg_objects() {
+        assert_eq!(
+            error_text(&json!({"error": {"code": 25, "msg": "invalid wallet: needs a prl taproot address"}, "result": null})),
+            "invalid wallet: needs a prl taproot address"
         );
     }
 }
